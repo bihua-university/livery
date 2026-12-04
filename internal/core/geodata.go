@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -73,44 +74,46 @@ func geoTargetsForSettings(settings model.AppSettings) []geoTarget {
 	if geositeURL == "" {
 		geositeURL = model.DefaultGeoSiteURL
 	}
-	asnURL := strings.TrimSpace(settings.ASNURL)
-	if asnURL == "" {
-		asnURL = model.DefaultASNURL
-	}
-
 	return []geoTarget{
 		{name: mmdbName, url: mmdbURL},
 		{name: "geoip.dat", url: geoipURL},
 		{name: "geosite.dat", url: geositeURL},
-		{name: "GeoLite2-ASN.mmdb", url: asnURL},
+		asnTarget(settings),
 	}
+}
+
+// asnTarget is the ASN database, which Mihomo's geodata includes and the exit map reads.
+func asnTarget(settings model.AppSettings) geoTarget {
+	return geoTarget{name: "GeoLite2-ASN.mmdb", url: cmp.Or(strings.TrimSpace(settings.ASNURL), model.DefaultASNURL)}
+}
+
+// findGeoFile looks for the geodata file name in the effective GeoData directory, then the
+// core's default one, which a custom directory falls back to for compatibility.
+func findGeoFile(settings model.AppSettings, dataDir, name string) (string, os.FileInfo, bool) {
+	primaryDir := EffectiveGeoDataDir(settings, dataDir)
+	defaultDir := GeoDataDir(settings.CoreType, dataDir)
+	for _, dir := range []string{primaryDir, defaultDir} {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path, info, true
+		}
+		if primaryDir == defaultDir {
+			break
+		}
+	}
+	return filepath.Join(primaryDir, name), nil, false
 }
 
 // InspectGeoFiles checks local GeoIP/GeoSite database files in the configured directory,
 // falling back to the default core GeoData directory for compatibility when a custom directory is set.
 func InspectGeoFiles(settings model.AppSettings, dataDir string) []model.GeoFileStatus {
-	primaryDir := EffectiveGeoDataDir(settings, dataDir)
-	defaultDir := GeoDataDir(settings.CoreType, dataDir)
 	targets := geoTargetsForSettings(settings)
 	out := make([]model.GeoFileStatus, 0, len(targets))
 	for _, t := range targets {
-		p := filepath.Join(primaryDir, t.name)
-		st := model.GeoFileStatus{
-			Name: t.name,
-			Path: p,
-		}
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			st.Exists = true
-			st.Size = info.Size()
-			st.UpdatedAt = info.ModTime()
-		} else if primaryDir != defaultDir {
-			fallbackPath := filepath.Join(defaultDir, t.name)
-			if info, err := os.Stat(fallbackPath); err == nil && !info.IsDir() {
-				st.Path = fallbackPath
-				st.Exists = true
-				st.Size = info.Size()
-				st.UpdatedAt = info.ModTime()
-			}
+		path, info, ok := findGeoFile(settings, dataDir, t.name)
+		st := model.GeoFileStatus{Name: t.name, Path: path, Exists: ok}
+		if ok {
+			st.Size, st.UpdatedAt = info.Size(), info.ModTime()
 		}
 		out = append(out, st)
 	}
@@ -127,14 +130,8 @@ func DownloadGeoDatabases(ctx context.Context, settings model.AppSettings, dataD
 		return nil, err
 	}
 
-	tr := &http.Transport{Proxy: nil}
-	defer tr.CloseIdleConnections()
-	if useProxy && settings.MixedPort > 0 {
-		if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", settings.MixedPort)); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
-		}
-	}
-	client := &http.Client{Transport: tr, Timeout: 120 * time.Second}
+	client := geoClient(settings, useProxy)
+	defer client.CloseIdleConnections()
 
 	targets := geoTargetsForSettings(settings)
 	var errs []string
@@ -160,6 +157,44 @@ func DownloadGeoDatabases(ctx context.Context, settings model.AppSettings, dataD
 		return files, fmt.Errorf("partial update (%d/%d): %s", downloaded, len(targets), strings.Join(errs, "; "))
 	}
 	return files, nil
+}
+
+// ASNDatabasePath returns where the ASN database is, "" while it is not there, looking where
+// InspectGeoFiles does. The exit map reads it whichever the core, though only Mihomo's geodata
+// updates bring it.
+func ASNDatabasePath(settings model.AppSettings, dataDir string) string {
+	if path, _, ok := findGeoFile(settings, dataDir, asnTarget(settings).name); ok {
+		return path
+	}
+	return ""
+}
+
+// DownloadASNDatabase downloads the ASN database alone, from settings.ASNURL, atomically into the
+// effective GeoData directory, through the mixed port when useProxy, and returns where it is.
+func DownloadASNDatabase(ctx context.Context, settings model.AppSettings, dataDir string, useProxy bool) (string, error) {
+	dir := EffectiveGeoDataDir(settings, dataDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	client := geoClient(settings, useProxy)
+	defer client.CloseIdleConnections()
+	target := asnTarget(settings)
+	path := filepath.Join(dir, target.name)
+	if err := downloadFileAtomic(ctx, client, target.url, path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// geoClient downloads geodata directly, or through the mixed port when useProxy.
+func geoClient(settings model.AppSettings, useProxy bool) *http.Client {
+	tr := &http.Transport{Proxy: nil}
+	if useProxy && settings.MixedPort > 0 {
+		if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", settings.MixedPort)); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	return &http.Client{Transport: tr, Timeout: 120 * time.Second}
 }
 
 func downloadFileAtomic(ctx context.Context, client *http.Client, rawURL, destPath string) error {

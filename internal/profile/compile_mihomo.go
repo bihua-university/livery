@@ -13,7 +13,12 @@ import (
 
 // CompileForCore compiles a profile (Mihomo/Clash YAML, sing-box JSON, or URI list)
 // into a ready-to-run configuration for settings.CoreType without mutating the source profile.
+// It opens no exit probe: what a core runs comes from Manager.RenderActive.
 func CompileForCore(raw []byte, prof model.Profile, settings model.AppSettings) ([]byte, error) {
+	return compileForCore(raw, prof, settings, model.ExitProbe{})
+}
+
+func compileForCore(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe) ([]byte, error) {
 	if model.NormalizeCoreType(settings.CoreType) == model.CoreSingBox {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -23,14 +28,18 @@ func CompileForCore(raw []byte, prof model.Profile, settings model.AppSettings) 
 			}
 			raw = converted
 		}
-		return Compile(raw, prof, settings)
+		return compileSingBox(raw, prof, settings, probe)
 	}
-	return CompileMihomo(raw, prof, settings)
+	return compileMihomo(raw, prof, settings, probe)
 }
 
 // CompileMihomo merges a raw Clash/Mihomo YAML (or sing-box JSON / URI) profile with
 // AppSettings, ProfileOverride, and CustomRules into a ready-to-run Mihomo YAML config.
 func CompileMihomo(raw []byte, prof model.Profile, settings model.AppSettings) ([]byte, error) {
+	return compileMihomo(raw, prof, settings, model.ExitProbe{})
+}
+
+func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe) ([]byte, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("empty profile")
@@ -251,6 +260,9 @@ func CompileMihomo(raw []byte, prof model.Profile, settings model.AppSettings) (
 	if len(merged) > 0 || cfg["rules"] != nil {
 		cfg["rules"] = merged
 	}
+
+	// 7. The exit map's probe entry.
+	addMihomoExitProbe(cfg, probe)
 
 	out, err := yaml.Marshal(cfg)
 	if err != nil {

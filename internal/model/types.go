@@ -2,6 +2,9 @@ package model
 
 import (
 	"cmp"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,6 +188,36 @@ type AppSettings struct {
 
 	// App OTA updates
 	UpdatePrereleases bool `json:"update_prereleases"`
+}
+
+// ExitProbeGroup is the selector group Livery adds to the configs it runs, behind a loopback
+// entry of its own: pointed at a node, it shows where that node really comes out, so that the
+// exit map need not trust the node's name. Views leave it out, and the connections it carries.
+const ExitProbeGroup = "LIVERY-PROBE"
+
+// ExitProbeDirect is the member of ExitProbeGroup that leaves directly from the core, which TUN
+// does not capture: pointed at it, the probe measures where this device is. Mihomo has it built
+// in; sing-box configs are given an outbound of that tag.
+const ExitProbeDirect = "DIRECT"
+
+// ExitProbeHost is the address the exit probe's entry listens on: the loopback only.
+const ExitProbeHost = "127.0.0.1"
+
+// ExitProbe is the loopback entry to ExitProbeGroup: the port it listens on, and the login it
+// asks for so that other programs cannot use it to get past the rules. A zero Port opens none.
+type ExitProbe struct {
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// URL is the entry as an HTTP proxy, with its login.
+func (p ExitProbe) URL() *url.URL {
+	return &url.URL{
+		Scheme: "http",
+		User:   url.UserPassword(p.Username, p.Password),
+		Host:   net.JoinHostPort(ExitProbeHost, strconv.Itoa(p.Port)),
+	}
 }
 
 // CorePathFor returns the configured custom binary path for the specified core type.

@@ -11,6 +11,10 @@ import (
 // Compile merges a raw sing-box JSON profile with AppSettings, ProfileOverride, and CustomRules
 // into a ready-to-run sing-box configuration JSON (without mutating the original profile).
 func Compile(rawJSON []byte, prof model.Profile, settings model.AppSettings) ([]byte, error) {
+	return compileSingBox(rawJSON, prof, settings, model.ExitProbe{})
+}
+
+func compileSingBox(rawJSON []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(rawJSON, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid profile JSON: %w", err)
@@ -194,6 +198,9 @@ func Compile(rawJSON []byte, prof model.Profile, settings model.AppSettings) ([]
 		routeObj["rules"] = merged
 		cfg["route"] = routeObj
 	}
+
+	// 6. The exit map's probe entry, whose rule goes before all others.
+	addSingBoxExitProbe(cfg, probe)
 
 	out, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

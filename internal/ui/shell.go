@@ -20,6 +20,8 @@ func View(c *ui.Context, a *app.App) {
 	hidden := c.WindowHidden()
 	wasHidden := a.WindowHidden.Swap(hidden)
 	a.SetOverviewVisible(!hidden && a.Page == app.PageOverview)
+	windowW, _ := c.Size()
+	a.SetExitMapVisible(!hidden && a.Page == app.PageMap, !hidden && a.Page == app.PageOverview && pages.OverviewShowsMap(windowW))
 	if hidden {
 		a.ReleaseLogsView()
 		a.ReleaseRulesView()
@@ -36,7 +38,7 @@ func View(c *ui.Context, a *app.App) {
 				a.ReleaseConnectionView()
 			}
 			a.PrevPage = a.Page
-			if a.Page == app.PageOverview || a.Page == app.PageProxies || a.Page == app.PageConnections {
+			if a.Page == app.PageOverview || a.Page == app.PageProxies || a.Page == app.PageMap || a.Page == app.PageConnections {
 				a.RequestSnapshotSync()
 			}
 		}
@@ -92,6 +94,8 @@ func View(c *ui.Context, a *app.App) {
 					pages.Overview(c, a, p, s)
 				case app.PageProxies:
 					pages.Proxies(c, a, p, s)
+				case app.PageMap:
+					pages.ExitMap(c, a, p, s)
 				case app.PageProfiles:
 					pages.Profiles(c, a, p, s)
 				case app.PageConnections:
@@ -126,6 +130,7 @@ func buildSidebar(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale,
 		navItems := []components.NavItem{
 			{ID: app.PageOverview, Icon: icons.Overview, Label: a.Tr("概览", "Overview")},
 			{ID: app.PageProxies, Icon: icons.Proxies, Label: a.Tr("代理", "Proxies")},
+			{ID: app.PageMap, Icon: icons.Map, Label: a.Tr("地图", "Map")},
 			{ID: app.PageProfiles, Icon: icons.Profiles, Label: a.Tr("配置", "Profiles"), Badge: fmt.Sprintf("%d", len(a.Profiles))},
 			{ID: app.PageConnections, Icon: icons.Connections, Label: a.Tr("连接", "Connections"), Badge: fmt.Sprintf("%d", len(a.Conns))},
 			{ID: app.PageRules, Icon: icons.Rules, Label: a.Tr("规则", "Rules")},
@@ -278,6 +283,8 @@ func pageTitle(a *app.App) string {
 		return a.Tr("概览仪表盘", "Overview")
 	case app.PageProxies:
 		return a.Tr("代理节点", "Proxies")
+	case app.PageMap:
+		return a.Tr("出口地图", "Exit Map")
 	case app.PageProfiles:
 		return a.Tr("配置订阅", "Profiles")
 	case app.PageConnections:

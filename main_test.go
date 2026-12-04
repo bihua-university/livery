@@ -317,6 +317,12 @@ func (h *e2eHarness) pressLabel(label string) {
 		return ok
 	})
 	node, _ := findPressableByLabel(nodes, label)
+	h.press(node)
+}
+
+// press scrolls node into view and presses it, then lets the app settle.
+func (h *e2eHarness) press(node autoNode) {
+	h.t.Helper()
 	_, _ = h.call("act", map[string]any{
 		"window": h.winID,
 		"id":     node.ID,
@@ -328,6 +334,37 @@ func (h *e2eHarness) pressLabel(label string) {
 		"action": "press",
 	})
 	h.idle(2000)
+}
+
+// pressLabelWithin presses the element labeled label inside the element keyed key, once it can
+// be pressed. Several controls of a page may show one label, as the settings' "跟随配置" options
+// do: while the one meant is disabled, pressLabel would press another's.
+func (h *e2eHarness) pressLabelWithin(key, label string) {
+	h.t.Helper()
+	var target autoNode
+	h.waitUntil(5*time.Second, fmt.Sprintf("pressable label %q within %q", label, key), func(nodes []autoNode) bool {
+		scope, ok := findByKey(nodes, key)
+		if !ok {
+			return false
+		}
+		parents := make(map[string]string, len(nodes))
+		for _, n := range nodes {
+			parents[n.ID] = n.Parent
+		}
+		for _, n := range nodes {
+			if n.Label != label || !n.hasAction("press") || slices.Contains(n.States, "disabled") {
+				continue
+			}
+			for id := n.Parent; id != ""; id = parents[id] {
+				if id == scope.ID {
+					target = n
+					return true
+				}
+			}
+		}
+		return false
+	})
+	h.press(target)
 }
 
 func (h *e2eHarness) waitUntil(timeout time.Duration, desc string, pred func([]autoNode) bool) []autoNode {
@@ -655,6 +692,7 @@ func TestE2ENavigationStoppedStateAndQuit(t *testing.T) {
 		expectText string
 	}{
 		{"nav-proxies", "Mihomo 核心未运行"},
+		{"nav-map", "启动核心后显示流量去往的出口"},
 		{"nav-profiles", "Default Profile"},
 		{"nav-connections", "活跃连接"},
 		{"nav-rules", "生效路由规则"},
@@ -830,6 +868,18 @@ func TestE2EMihomoAttachedMemoryProxiesRulesAndSettings(t *testing.T) {
 		return !hasHK && !hasSG && !hasGlobalNode && hasMain && hasStream
 	})
 
+	// 2b. Exit map: in global mode traffic leaves by what GLOBAL resolves to, plus the node the
+	// mocked connection passes through, each placed by its name.
+	h.pressKey("nav-map")
+	h.waitUntil(8*time.Second, "exit map lists the exits in use with their places", func(nodes []autoNode) bool {
+		_, hasGlobal := findByKey(nodes, "exit-GLOBAL")
+		_, hasConn := findByKey(nodes, "exit-node:HK-01")
+		_, hasStreaming := findByKey(nodes, "exit-Streaming")
+		return hasGlobal && hasConn && !hasStreaming &&
+			hasNodeText(nodes, "日本 · GLOBAL") &&
+			hasNodeText(nodes, "香港 · 选择节点")
+	})
+
 	// 3. Connections page displays mocked active connection.
 	h.pressKey("nav-connections")
 	h.waitUntil(5*time.Second, "active connection rendered", func(nodes []autoNode) bool {
@@ -906,7 +956,7 @@ func TestE2EMihomoAttachedMemoryProxiesRulesAndSettings(t *testing.T) {
 		t.Fatalf("preferences after UI changes: timeout=%d hide=%v loader=%q", saved.DelayTestTimeoutMs, saved.HideTimedOutNodes, saved.GeoDataLoader)
 	}
 	for _, choice := range []struct{ label, mode string }{{"redir-host", "redir-host"}, {"fake-ip", "fake-ip"}, {"跟随配置", ""}} {
-		h.pressLabel(choice.label)
+		h.pressLabelWithin("set-dns-mode-"+s.ActiveProfileID, choice.label)
 		h.waitUntil(5*time.Second, "persisted DNS mode "+choice.label, func(_ []autoNode) bool {
 			b, err := os.ReadFile(filepath.Join(h.dataDir, "profiles.json"))
 			var profiles []model.Profile

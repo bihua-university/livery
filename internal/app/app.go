@@ -22,9 +22,11 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/bihua-university/livery/internal/applog"
+	"github.com/bihua-university/livery/internal/asn"
 	"github.com/bihua-university/livery/internal/clashapi"
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/diagnostics"
+	"github.com/bihua-university/livery/internal/locate"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
 	"github.com/bihua-university/livery/internal/sysproxy"
@@ -34,6 +36,7 @@ import (
 const (
 	PageOverview    = "overview"
 	PageProxies     = "proxies"
+	PageMap         = "map"
 	PageProfiles    = "profiles"
 	PageConnections = "connections"
 	PageRules       = "rules"
@@ -80,6 +83,8 @@ type App struct {
 	ChartPtsDown   [][2]float32
 	ChartPtsUp     [][2]float32
 	ChartSlopes    []float32
+
+	exitMapState
 
 	ShowQualityModal bool
 	QualityReport    diagnostics.Report
@@ -256,6 +261,7 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 		UIFontDraft:       float64(s.UIFontSize),
 		LocalIP:           detectLocalIPv4(),
 		qualityChecker:    diagnostics.New(pm.DataDir()),
+		exitMapState:      exitMapState{selfLoc: locate.New(pm.DataDir())},
 		AppMemoryBytes:    sampleAppMemory(),
 		TrafficHistory:    make([]model.TrafficSample, maxTrafficSamples),
 		ChartXs:           make([]float32, maxTrafficSamples),
@@ -270,6 +276,8 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 		a.TrafficHistory[i] = model.TrafficSample{Timestamp: now.Add(-time.Duration(maxTrafficSamples-1-i) * time.Second)}
 	}
 	a.GeoFiles = core.InspectGeoFiles(s, pm.DataDir())
+	a.exitSelect = a.selectExitProbe
+	a.exitNet = asn.New(func() string { return core.ASNDatabasePath(pm.Settings(), pm.DataDir()) })
 	a.LogApp("info", fmt.Sprintf("Livery initialized (data: %s)", pm.DataDir()))
 	return a
 }
@@ -283,6 +291,9 @@ func (a *App) LogApp(level, msg string) {
 		Message: msg,
 	})
 }
+
+// English reports whether the interface speaks English rather than Chinese.
+func (a *App) English() bool { return a.SettingsData.Language == model.LangEN }
 
 // Tr returns localized copy for Chinese or English.
 func (a *App) Tr(zh, en string) string {
@@ -498,6 +509,7 @@ func (a *App) OnCoreState(info model.CoreInfo) {
 	a.UpdateUI(func() {
 		if info.Status != model.CoreRunning || info.StartedAt != a.CoreInfo.StartedAt {
 			a.resetQuality()
+			a.forgetExitMeasures()
 		}
 		a.CoreInfo = info
 		if info.Status == model.CoreRunning {
@@ -665,10 +677,12 @@ func (a *App) OnWindowClosed() {
 	a.win = nil
 	a.WindowHidden.Store(true)
 	a.SetOverviewVisible(false)
+	a.SetExitMapVisible(false, false)
 	a.stopStreams()
 	a.ReleaseLogsView()
 	a.ReleaseRulesView()
 	a.ReleaseEditorState()
+	a.releaseExitMap()
 	a.Groups = nil
 	a.Nodes = nil
 	a.ReleaseConnectionView()
@@ -688,6 +702,7 @@ func (a *App) ReleaseHiddenData() {
 	a.resetQuality()
 	a.ShowQualityModal = false
 	a.stopStreams()
+	a.releaseExitMap()
 	a.Groups = nil
 	a.Nodes = nil
 	a.ReleaseConnectionView()
@@ -759,11 +774,13 @@ func (a *App) currentPage() string {
 	return PageOverview
 }
 
-// SetOverviewVisible tracks whether the Overview page is currently visible and refreshes app RSS on entry.
+// SetOverviewVisible tracks whether the Overview page is currently visible; on entry it refreshes app RSS
+// and recalls where this device was last measured to be, for its exit map.
 func (a *App) SetOverviewVisible(visible bool) {
 	was := a.overviewVisible.Swap(visible)
 	if visible && !was {
 		a.RefreshAppMemoryAsync()
+		a.recallSelf()
 	}
 }
 
@@ -1236,36 +1253,46 @@ func (a *App) startStreams() {
 				return
 			}
 			if includeProxies {
-				if groups, nodes, err := client.GetProxies(ctx); err == nil {
+				if groups, nodes, probe, err := client.GetProxies(ctx); err == nil {
 					a.UpdateUI(func() {
 						if a.WindowHidden.Load() || a.CoreInfo.Status != model.CoreRunning {
 							return
 						}
 						a.SetGroups(groups)
 						a.Nodes = nodes
+						a.exitProbeReady = probe
+						a.measureExits(false)
 					})
 				}
 			}
 			page := a.currentPage()
-			if page == PageConnections || page == PageOverview {
+			if page == PageConnections || page == PageOverview || page == PageMap {
 				if snap, err := client.GetConnections(ctx); err == nil {
-					appMem := sampleAppMemory()
-					coreMem := sampleCoreProcessMemory(a.CM.Info(), a.PM.Settings().ClashAPIPort)
+					// The Map page shows no memory: only the pages that do sample it.
+					withMemory := page != PageMap
+					var appMem, coreMem int64
+					if withMemory {
+						appMem = sampleAppMemory()
+						coreMem = sampleCoreProcessMemory(a.CM.Info(), a.PM.Settings().ClashAPIPort)
+					}
 					a.UpdateUI(func() {
 						if a.WindowHidden.Load() || a.CoreInfo.Status != model.CoreRunning {
 							return
 						}
 						a.TotalUp = snap.UploadTotal
 						a.TotalDown = snap.DownloadTotal
-						mem := coreMem
-						if mem <= 0 {
-							mem = snap.Memory
+						if withMemory {
+							mem := coreMem
+							if mem <= 0 {
+								mem = snap.Memory
+							}
+							if mem <= 0 {
+								mem = a.streamedCoreMem.Load()
+							}
+							a.MemoryBytes = mem
+							a.AppMemoryBytes = appMem
 						}
-						if mem <= 0 {
-							mem = a.streamedCoreMem.Load()
-						}
-						a.MemoryBytes = mem
-						a.AppMemoryBytes = appMem
+						a.observeExitTrafficIfShown(snap.Connections, time.Now())
 						if !a.ConnPaused {
 							a.reconcileConnections(snap.Connections)
 						}
@@ -1275,7 +1302,7 @@ func (a *App) startStreams() {
 		}
 
 		page := a.currentPage()
-		syncOnce(page == PageProxies || page == PageOverview || page == PageConnections)
+		syncOnce(page == PageProxies || page == PageOverview || page == PageConnections || page == PageMap)
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
 		ticks := 0
@@ -1287,7 +1314,7 @@ func (a *App) startStreams() {
 			case <-a.syncWakeCh:
 				if !a.WindowHidden.Load() {
 					p := a.currentPage()
-					includeProxies := p == PageProxies || p == PageOverview || p == PageConnections
+					includeProxies := p == PageProxies || p == PageOverview || p == PageConnections || p == PageMap
 					syncOnce(includeProxies)
 				}
 			case <-ticker.C:
@@ -1310,7 +1337,7 @@ func (a *App) startStreams() {
 					continue
 				}
 				p := a.currentPage()
-				includeProxies := p == PageProxies || p == PageOverview
+				includeProxies := p == PageProxies || p == PageOverview || p == PageMap
 				syncOnce(includeProxies)
 			}
 		}
@@ -1498,6 +1525,9 @@ func (a *App) startCoreLocked(tryAttach bool) {
 		return
 	}
 
+	if _, err := a.PM.PrepareExitProbe(); err != nil {
+		a.LogApp("warning", "Exit map probe unavailable, exits are placed by name: "+err.Error())
+	}
 	runtimePath, _, err := a.PM.CompileActive()
 	if err != nil {
 		a.LogApp("error", "Compile active profile failed: "+err.Error())
@@ -1728,6 +1758,16 @@ func (a *App) IsGroupExpanded(name string) bool {
 		return false
 	}
 	return a.ExpandedGroups[name]
+}
+
+// OpenGroup shows the proxy group name on the Proxies page, selected and expanded.
+func (a *App) OpenGroup(name string) {
+	a.SelectedGroup = name
+	if a.ExpandedGroups == nil {
+		a.ExpandedGroups = make(map[string]bool)
+	}
+	a.ExpandedGroups[name] = true
+	a.Page = PageProxies
 }
 
 // ToggleGroupExpanded toggles the expanded state of a proxy group accordion card.

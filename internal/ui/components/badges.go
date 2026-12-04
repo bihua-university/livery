@@ -52,6 +52,16 @@ func LatencyColors(p theme.Palette, delay int, testing bool) (ui.Color, ui.Color
 	}
 }
 
+// LatencyTextColor is the color a delay is written in without a pill: its pill's text color,
+// and the success color for one under 150 ms.
+func LatencyTextColor(p theme.Palette, delay int, testing bool) ui.Color {
+	if delay > 0 && delay < 150 && !testing {
+		return p.Success
+	}
+	_, fg := LatencyColors(p, delay, testing)
+	return fg
+}
+
 // LatencyChip renders a clickable color-coded latency pill for a proxy node.
 func LatencyChip(c *ui.Context, p theme.Palette, s theme.TypeScale, delay int, testing bool, timeoutLabel, tooltip string) ui.Element {
 	label := FormatLatency(delay, testing, timeoutLabel)

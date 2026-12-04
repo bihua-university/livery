@@ -30,6 +30,9 @@ type Manager struct {
 	dataDir  string
 	settings model.AppSettings
 	profiles []model.Profile
+
+	// probe is the exit probe's entry (exit_probe.go).
+	probe model.ExitProbe
 }
 
 // NewManager initializes the data directories and loads saved settings and profiles.
@@ -46,6 +49,7 @@ func NewManager(dataDir string) (*Manager, error) {
 	}
 	_ = m.loadSettings()
 	_ = m.loadProfiles()
+	m.probe = loadExitProbe(dataDir)
 	if len(m.profiles) == 0 {
 		p, err := m.CreateBlank("Default Profile")
 		if err == nil {
@@ -488,7 +492,8 @@ func (m *Manager) SaveRuntimeConfig(compiled []byte) (string, error) {
 	return path, writeAtomic(path, compiled)
 }
 
-// RenderActive compiles proposed settings without replacing the running core's file.
+// RenderActive compiles proposed settings, with the exit probe's entry, without replacing the
+// running core's file.
 func (m *Manager) RenderActive(settings model.AppSettings) ([]byte, error) {
 	prof, ok := m.ActiveProfile()
 	if !ok {
@@ -498,7 +503,7 @@ func (m *Manager) RenderActive(settings model.AppSettings) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return CompileForCore(raw, prof, settings)
+	return compileForCore(raw, prof, settings, m.ExitProbe())
 }
 
 // ActiveRules parses routing rules from the active profile without writing runtime config to disk.

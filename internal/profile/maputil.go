@@ -3,6 +3,7 @@ package profile
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -158,4 +159,12 @@ func hasNamedEntry(entries any, key, name string) bool {
 		}
 	}
 	return false
+}
+
+// withoutNamed returns entries without those whose key is name.
+func withoutNamed(entries any, key, name string) []any {
+	return slices.DeleteFunc(toSlice(entries), func(raw any) bool {
+		e, ok := raw.(map[string]any)
+		return ok && strVal(e[key]) == name
+	})
 }

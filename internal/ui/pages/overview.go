@@ -37,7 +37,7 @@ func Overview(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
 		// Row 3: Local IP & LAN + Active Profile + Memory Info
 		overviewInfoTrio(c, a, p, s)
 
-		// Row 4: Live Traffic Chart + Proxy Groups Summary (stretches to fill remaining height)
+		// Row 4: Live Traffic Chart + Exit Map + Proxy Groups Summary (stretches to fill remaining height)
 		overviewBottomRow(c, a, p, s)
 	})
 }
@@ -312,8 +312,21 @@ func overviewInfoTrio(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeSc
 	})
 }
 
+// overviewMapMinWidth is the narrowest window whose bottom row fits the exit map between the
+// traffic chart and the proxy groups; a narrower one keeps to those two.
+const overviewMapMinWidth = 880
+
+// OverviewShowsMap reports whether the overview, in a window w DIPs wide, shows its exit map.
+func OverviewShowsMap(w float32) bool { return w >= overviewMapMinWidth }
+
 func overviewBottomRow(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	ui.Grid(c).Grow(1).MinHeight(0).ColumnTracks(ui.Fr(2).Min(320), ui.Fr(1).Min(240)).RowTracks(ui.Fr(1)).Gap(10).Children(func() {
+	windowW, _ := c.Size()
+	withMap := OverviewShowsMap(windowW)
+	tracks := []ui.Track{ui.Fr(2).Min(320), ui.Fr(1).Min(240)}
+	if withMap {
+		tracks = []ui.Track{ui.Fr(1).Min(240), ui.Fr(1).Min(220), ui.Fr(1).Min(220)}
+	}
+	ui.Grid(c).Grow(1).MinHeight(0).ColumnTracks(tracks...).RowTracks(ui.Fr(1)).Gap(10).Children(func() {
 		components.Card(c, p, func() {
 			components.SectionHeader(c, p, s, a.Tr("实时流量趋势 (60s)", "Live Traffic (60s)"), func() {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
@@ -329,6 +342,10 @@ func overviewBottomRow(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeS
 			})
 			trafficChart(c, a, p, s)
 		}).Fill().MinHeight(0).Padding(12, 14).Gap(8)
+
+		if withMap {
+			overviewExitMapCard(c, a, p, s)
+		}
 
 		components.Card(c, p, func() {
 			components.SectionHeader(c, p, s, a.Tr("策略组", "Proxy Groups"), func() {
@@ -363,14 +380,7 @@ func overviewBottomRow(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeS
 					if row.Hovered() {
 						row.Background(p.SurfaceHover).BorderColor(p.BorderHover)
 					}
-					row.OnClick(func() {
-						a.SelectedGroup = grp.Name
-						if a.ExpandedGroups == nil {
-							a.ExpandedGroups = make(map[string]bool)
-						}
-						a.ExpandedGroups[grp.Name] = true
-						a.Page = app.PageProxies
-					})
+					row.OnClick(func() { a.OpenGroup(grp.Name) })
 					row.Children(func() {
 						ui.Text(c, grp.Name).FontSize(s.SM).FontWeight(500).TextColor(p.Foreground).Grow(1).SingleLine()
 						if grp.Now != "" {

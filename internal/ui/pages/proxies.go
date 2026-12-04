@@ -58,7 +58,7 @@ func Proxies(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
 
 				if components.IconActionButton(c, p, icons.Refresh, a.Tr("刷新列表", "Refresh")).Clicked() {
 					go func() {
-						if groups, nodes, err := a.APIClient().GetProxies(context.Background()); err == nil {
+						if groups, nodes, _, err := a.APIClient().GetProxies(context.Background()); err == nil {
 							a.UpdateUI(func() {
 								a.SetGroups(groups)
 								a.Nodes = nodes
@@ -70,22 +70,8 @@ func Proxies(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
 		})
 
 		if a.CoreInfo.Status != model.CoreRunning {
-			coreName := a.CoreDisplayName()
-			startLbl := a.Tr("立即启动核心", "Start Core")
-			if a.CoreRestarting {
-				startLbl = a.Tr("重启中...", "Restarting...")
-			} else if a.CoreStarting || a.CoreInfo.Status == model.CoreStarting {
-				startLbl = a.Tr("启动中...", "Starting...")
-			}
-			components.EmptyState(c, p, s, icons.Proxies,
-				coreName+a.Tr(" 核心未运行", " core is not running"),
-				a.Tr("启动核心后可在此切换策略组与测试节点延迟。", "Start the core to switch outbound groups and measure node latency."),
-				func() {
-					if components.PrimaryActionButton(c, p, s, icons.Play, startLbl).Disabled(a.IsCoreBusy()).Clicked() {
-						go a.StartCore()
-					}
-				},
-			)
+			coreStoppedState(c, a, p, s, icons.Proxies,
+				a.Tr("启动核心后可在此切换策略组与测试节点延迟。", "Start the core to switch outbound groups and measure node latency."))
 			return
 		}
 
@@ -412,10 +398,7 @@ func proxyNodeTile(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale
 			nName := node.Name
 			if node.Testing || node.Delay >= 0 {
 				delayText := components.FormatLatency(node.Delay, node.Testing, a.Tr("超时", "Timeout"))
-				_, dFg := components.LatencyColors(p, node.Delay, node.Testing)
-				if node.Delay > 0 && node.Delay < 150 && !node.Testing {
-					dFg = p.Success
-				}
+				dFg := components.LatencyTextColor(p, node.Delay, node.Testing)
 				delayBtn := ui.ButtonBase(c.Key("node-lat-"+groupName+"-"+nName)).
 					Padding(1, 4).
 					Radius(theme.RadiusSM).
@@ -451,5 +434,21 @@ func proxyNodeTile(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale
 				})
 			}
 		})
+	})
+}
+
+// coreStoppedState is a page's empty state while the core is not running, with the button that
+// starts it, labeled by what the core is doing.
+func coreStoppedState(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, icon *ui.SVG, subtitle string) {
+	start := a.Tr("立即启动核心", "Start Core")
+	if a.CoreRestarting {
+		start = a.Tr("重启中...", "Restarting...")
+	} else if a.CoreStarting || a.CoreInfo.Status == model.CoreStarting {
+		start = a.Tr("启动中...", "Starting...")
+	}
+	components.EmptyState(c, p, s, icon, a.CoreDisplayName()+a.Tr(" 核心未运行", " core is not running"), subtitle, func() {
+		if components.PrimaryActionButton(c, p, s, icons.Play, start).Disabled(a.IsCoreBusy()).Clicked() {
+			go a.StartCore()
+		}
 	})
 }

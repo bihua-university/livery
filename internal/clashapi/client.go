@@ -302,22 +302,26 @@ type rawProxy struct {
 	} `json:"history"`
 }
 
-// GetProxies returns all proxy groups and individual outbound nodes.
-func (c *Client) GetProxies(ctx context.Context) ([]model.ProxyGroup, map[string]model.ProxyNode, error) {
+// GetProxies returns all proxy groups and individual outbound nodes, and whether the core has
+// the exit map's probe group, which it leaves out of both: that group is Livery's own, not the
+// profile's, and is neither shown nor offered.
+func (c *Client) GetProxies(ctx context.Context) ([]model.ProxyGroup, map[string]model.ProxyNode, bool, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/proxies", nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	var res struct {
 		Proxies map[string]rawProxy `json:"proxies"`
 	}
 	if err := decodeJSON(resp, &res); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 
 	nodes := make(map[string]model.ProxyNode, len(res.Proxies))
 	var groups []model.ProxyGroup
 
+	_, probe := res.Proxies[model.ExitProbeGroup]
+	delete(res.Proxies, model.ExitProbeGroup)
 	for name, raw := range res.Proxies {
 		delay := -1
 		if len(raw.History) > 0 {
@@ -341,7 +345,7 @@ func (c *Client) GetProxies(ctx context.Context) ([]model.ProxyGroup, map[string
 				Name: nodeName,
 				Type: raw.Type,
 				Now:  raw.Now,
-				All:  raw.All,
+				All:  slices.DeleteFunc(raw.All, isExitProbe),
 			})
 		}
 	}
@@ -384,7 +388,7 @@ func (c *Client) GetProxies(ctx context.Context) ([]model.ProxyGroup, map[string
 		)
 	})
 
-	return groups, nodes, nil
+	return groups, nodes, probe, nil
 }
 
 // SelectProxy sets the active outbound for a Selector group.
@@ -463,8 +467,14 @@ func (c *Client) GetConnections(ctx context.Context) (model.ConnectionsSnapshot,
 	if err := decodeJSON(resp, &snap); err != nil {
 		return model.ConnectionsSnapshot{}, err
 	}
+	// What the exit map's probe sends is Livery's own traffic, not the user's.
+	snap.Connections = slices.DeleteFunc(snap.Connections, func(c model.Connection) bool {
+		return slices.ContainsFunc(c.Chains, isExitProbe)
+	})
 	return snap, nil
 }
+
+func isExitProbe(name string) bool { return name == model.ExitProbeGroup }
 
 // CloseConnection terminates an active connection by ID.
 func (c *Client) CloseConnection(ctx context.Context, id string) error {
@@ -496,7 +506,8 @@ func (c *Client) GetRules(ctx context.Context) ([]model.RuleEntry, error) {
 	if err := decodeJSON(resp, &res); err != nil {
 		return nil, err
 	}
-	return res.Rules, nil
+	// sing-box lists the rule that routes the exit probe's entry to its group.
+	return slices.DeleteFunc(res.Rules, func(r model.RuleEntry) bool { return isExitProbe(r.Proxy) }), nil
 }
 
 func streamNDJSON[T any](ctx context.Context, c *Client, name, path string, maxBuf int, checkUnsupported bool, onItem func(T)) error {

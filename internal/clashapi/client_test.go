@@ -90,7 +90,7 @@ func TestClientProxiesAndSelection(t *testing.T) {
 	defer closeFn()
 
 	ctx := context.Background()
-	groups, nodes, err := c.GetProxies(ctx)
+	groups, nodes, _, err := c.GetProxies(ctx)
 	if err != nil {
 		t.Fatalf("GetProxies: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestClientProxiesAndSelection(t *testing.T) {
 	if err := c.SelectProxy(ctx, "Proxy", "JP-01"); err != nil {
 		t.Fatalf("SelectProxy: %v", err)
 	}
-	groups, _, err = c.GetProxies(ctx)
+	groups, _, _, err = c.GetProxies(ctx)
 	if err != nil || groups[0].Now != "JP-01" {
 		t.Fatalf("expected JP-01 selected, got %+v (err=%v)", groups, err)
 	}
@@ -345,7 +345,7 @@ func TestGetProxiesGroupOrdering(t *testing.T) {
 	c, closeFn := newMockClient(mux)
 	defer closeFn()
 
-	groups, _, err := c.GetProxies(context.Background())
+	groups, _, _, err := c.GetProxies(context.Background())
 	if err != nil {
 		t.Fatalf("GetProxies: %v", err)
 	}

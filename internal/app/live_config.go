@@ -50,6 +50,7 @@ func (a *App) reloadProfile(client *clashapi.Client, session time.Time, profileI
 		return err
 	}
 	a.recordLiveConfig(payload)
+	a.UpdateUI(a.forgetExitMeasures) // the reloaded nodes may share names with others
 	return nil
 }
 
