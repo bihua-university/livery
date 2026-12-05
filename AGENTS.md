@@ -54,3 +54,9 @@ Detailed rules live in `.agents/skills/mygo-maintenance/SKILL.md` (read it befor
 - **Stable keys:** Assign unique `c.Key(...)` before constructing stateful/animated widgets and list items so collapse/expand animations and list scroll states remain stable across rebuilds.
 - **Threading & I/O:** Keep network calls, subprocess start/stop/restart, and disk I/O off the UI thread; guard against concurrent restarts/port conflicts in `core.Manager` and `app.App`, and publish results asynchronously via `Window.Update`.
 - **Verification before finishing:** Always run `go tool mygo vet .` and `CGO_ENABLED=0 go test ./...` (or `-short` in headless environments) after code changes.
+
+## Language & Commit Conventions
+
+- **English-only repository text:** All Git commit messages (subject, body, and footer in `<type>(<scope>): <subject>` format), code comments, log messages, and tracked documentation (`AGENTS.md`, `GLOSSARY.md`, `docs/adr/`, etc.) MUST be written in **English**.
+- **Precedence:** This repository convention overrides any global user/agent preference that defaults commit messages or comments to another language.
+- **Chinese allowed only for localized UI:** Only bilingual UI copy (`a.Tr(zh, en)`) and tests asserting Chinese UI strings or node names may contain Chinese text.

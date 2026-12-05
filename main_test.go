@@ -1043,3 +1043,282 @@ func TestE2ETUNColdStartResetAndGeoSource(t *testing.T) {
 		})
 	}
 }
+
+func TestE2EOverviewModeStatusAndExitMapAutoSelect(t *testing.T) {
+	var mu sync.Mutex
+	mode := "rule"
+	groupSelected := map[string]string{
+		"节点选择":      "自动选择",
+		"自动选择":      "剩余流量：100GB",
+		"Streaming": "失效节点",
+		"GLOBAL":    "不可达全局",
+	}
+	groupMembers := map[string][]string{
+		"节点选择":      {"自动选择", "剩余流量：100GB", "🇭🇰 香港 01", "🇺🇸 洛杉矶 02"},
+		"自动选择":      {"剩余流量：100GB", "🇺🇸 洛杉矶 02", "🇭🇰 香港 01"},
+		"Streaming": {"失效节点", "DIRECT", "🇺🇸 洛杉矶 02", "🇸🇬 新加坡 03"},
+		"GLOBAL":    {"不可达全局", "DIRECT", "🇺🇸 洛杉矶 02", "🇯🇵 东京 01"},
+	}
+	realDelays := map[string]int{
+		"剩余流量：100GB": 0,
+		"失效节点":       0,
+		"不可达全局":      0,
+		"🇭🇰 香港 01":   38,
+		"🇸🇬 新加坡 03":  52,
+		"🇯🇵 东京 01":   60,
+		"🇺🇸 洛杉矶 02":  170,
+	}
+	nodeDelays := map[string]int{
+		"DIRECT": 5,
+	}
+	var testedGroups []string
+	var selectCalls [][2]string
+
+	nodePayload := func(name, typ string) map[string]any {
+		p := map[string]any{"name": name, "type": typ, "udp": true}
+		if d, ok := nodeDelays[name]; ok {
+			p["history"] = []map[string]any{{"delay": d}}
+			p["alive"] = d > 0
+		}
+		return p
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"meta": true, "version": "v1.19.34"})
+	})
+	mux.HandleFunc("/configs", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			var body struct {
+				Mode string `json:"mode"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if body.Mode != "" {
+				mode = body.Mode
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mu.Lock()
+		curMode := mode
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"mode": curMode})
+	})
+	mux.HandleFunc("/proxies", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxies := map[string]any{
+			"节点选择": map[string]any{
+				"name": "节点选择",
+				"type": "Selector",
+				"now":  groupSelected["节点选择"],
+				"all":  groupMembers["节点选择"],
+			},
+			"自动选择": map[string]any{
+				"name": "自动选择",
+				"type": "URLTest",
+				"now":  groupSelected["自动选择"],
+				"all":  groupMembers["自动选择"],
+			},
+			"Streaming": map[string]any{
+				"name": "Streaming",
+				"type": "Selector",
+				"now":  groupSelected["Streaming"],
+				"all":  groupMembers["Streaming"],
+			},
+			"GLOBAL": map[string]any{
+				"name": "GLOBAL",
+				"type": "Selector",
+				"now":  groupSelected["GLOBAL"],
+				"all":  groupMembers["GLOBAL"],
+			},
+			"DIRECT":     nodePayload("DIRECT", "Direct"),
+			"剩余流量：100GB": nodePayload("剩余流量：100GB", "Trojan"),
+			"失效节点":       nodePayload("失效节点", "Trojan"),
+			"不可达全局":      nodePayload("不可达全局", "Trojan"),
+			"🇭🇰 香港 01":   nodePayload("🇭🇰 香港 01", "Trojan"),
+			"🇸🇬 新加坡 03":  nodePayload("🇸🇬 新加坡 03", "Shadowsocks"),
+			"🇯🇵 东京 01":   nodePayload("🇯🇵 东京 01", "Trojan"),
+			"🇺🇸 洛杉矶 02":  nodePayload("🇺🇸 洛杉矶 02", "Vmess"),
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"proxies": proxies})
+	})
+	mux.HandleFunc("GET /group/{group}/delay", func(w http.ResponseWriter, r *http.Request) {
+		groupName := r.PathValue("group")
+		mu.Lock()
+		testedGroups = append(testedGroups, groupName)
+		members, ok := groupMembers[groupName]
+		if !ok {
+			mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+		delays := make(map[string]int)
+		var visit func(string)
+		visit = func(name string) {
+			if sub, isGroup := groupMembers[name]; isGroup {
+				for _, m := range sub {
+					visit(m)
+				}
+				return
+			}
+			if name == "DIRECT" {
+				return
+			}
+			d := realDelays[name]
+			nodeDelays[name] = d
+			if d > 0 {
+				delays[name] = d
+			}
+		}
+		for _, m := range members {
+			visit(m)
+		}
+		if groupName == "自动选择" {
+			best, bestDelay := "", 0
+			for _, m := range members {
+				if d := delays[m]; d > 0 && (best == "" || d < bestDelay) {
+					best, bestDelay = m, d
+				}
+			}
+			if best != "" {
+				groupSelected["自动选择"] = best
+			}
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(delays)
+	})
+	mux.HandleFunc("PUT /proxies/{group}", func(w http.ResponseWriter, r *http.Request) {
+		groupName := r.PathValue("group")
+		var body struct {
+			Name string `json:"name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		groupSelected[groupName] = body.Name
+		selectCalls = append(selectCalls, [2]string{groupName, body.Name})
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"downloadTotal": 0,
+			"uploadTotal":   0,
+			"memory":        0,
+			"connections":   []any{},
+		})
+	})
+	mux.HandleFunc("/traffic", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if f, ok := w.(http.Flusher); ok {
+			_, _ = w.Write([]byte("{\"up\":0,\"down\":0}\n"))
+			f.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("/memory", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if f, ok := w.(http.Flusher); ok {
+			_, _ = w.Write([]byte("{\"inuse\":16777216,\"oslimit\":0}\n"))
+			f.Flush()
+		}
+		<-r.Context().Done()
+	})
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+
+	h := launchE2EApp(t, baseTestSettings(port))
+
+	// 1. Rule mode: overview map auto-tests the URLTest group and auto-switches
+	// the unreachable Streaming selector, while overview status resolves to the lowest-latency HK leaf node.
+	h.waitUntil(8*time.Second, "rule mode auto-selects lowest latency reachable nodes and updates overview", func(nodes []autoNode) bool {
+		mu.Lock()
+		autoNow := groupSelected["自动选择"]
+		streamNow := groupSelected["Streaming"]
+		mu.Unlock()
+		return hasNodeText(nodes, "已接管") &&
+			hasNodeText(nodes, "🇭🇰 香港 01") &&
+			autoNow == "🇭🇰 香港 01" &&
+			streamNow == "🇸🇬 新加坡 03"
+	})
+
+	// 2. Exit map page lists only the auto-selected reachable lowest-latency nodes.
+	h.pressKey("nav-map")
+	h.waitUntil(8*time.Second, "map page displays auto-selected reachable exits", func(nodes []autoNode) bool {
+		_, hasMain := findByKey(nodes, "exit-节点选择")
+		_, hasStream := findByKey(nodes, "exit-Streaming")
+		return hasMain && hasStream &&
+			hasNodeText(nodes, "🇭🇰 香港 01 · 香港 · 节点选择、自动选择") &&
+			hasNodeText(nodes, "🇸🇬 新加坡 03 · 新加坡 · Streaming") &&
+			!hasNodeText(nodes, "剩余流量：100GB") &&
+			!hasNodeText(nodes, "失效节点")
+	})
+
+	// 3. Switch to Global mode on Overview: GLOBAL auto-switches away from its unreachable
+	// default to the lowest-latency Tokyo node and Overview status updates accordingly.
+	h.pressKey("nav-overview")
+	h.pressLabelWithin("ov-mode-seg", "全局")
+	h.waitUntil(8*time.Second, "global mode auto-selects GLOBAL node and updates overview status", func(nodes []autoNode) bool {
+		mu.Lock()
+		curMode := mode
+		globalNow := groupSelected["GLOBAL"]
+		mu.Unlock()
+		return curMode == "global" &&
+			globalNow == "🇯🇵 东京 01" &&
+			hasNodeText(nodes, "🇯🇵 东京 01")
+	})
+
+	h.pressKey("nav-map")
+	h.waitUntil(5*time.Second, "map page in global mode shows auto-selected GLOBAL exit", func(nodes []autoNode) bool {
+		_, hasGlobal := findByKey(nodes, "exit-GLOBAL")
+		_, hasMain := findByKey(nodes, "exit-节点选择")
+		return hasGlobal && !hasMain &&
+			hasNodeText(nodes, "🇯🇵 东京 01 · 东京 · GLOBAL") &&
+			!hasNodeText(nodes, "不可达全局")
+	})
+
+	// 4. Switch to Direct mode on Overview: Overview status shows DIRECT and Map shows direct notice.
+	h.pressKey("nav-overview")
+	h.pressLabelWithin("ov-mode-seg", "直连")
+	h.waitUntil(5*time.Second, "direct mode shows DIRECT on overview status", func(nodes []autoNode) bool {
+		mu.Lock()
+		curMode := mode
+		mu.Unlock()
+		return curMode == "direct" && hasNodeText(nodes, "DIRECT")
+	})
+
+	h.pressKey("nav-map")
+	h.waitUntil(5*time.Second, "map page in direct mode explains direct routing", func(nodes []autoNode) bool {
+		return hasNodeText(nodes, "直连模式下流量不经过代理出口")
+	})
+
+	// 5. Switch back to Rule mode: Overview status restores to the resolved rule leaf node.
+	h.pressKey("nav-overview")
+	h.pressLabelWithin("ov-mode-seg", "规则")
+	h.waitUntil(5*time.Second, "switching back to rule mode restores resolved rule node", func(nodes []autoNode) bool {
+		mu.Lock()
+		curMode := mode
+		mu.Unlock()
+		return curMode == "rule" && hasNodeText(nodes, "🇭🇰 香港 01")
+	})
+
+	mu.Lock()
+	gotTested := slices.Clone(testedGroups)
+	gotSelected := slices.Clone(selectCalls)
+	mu.Unlock()
+	if !slices.Contains(gotTested, "自动选择") || !slices.Contains(gotTested, "Streaming") || !slices.Contains(gotTested, "GLOBAL") {
+		t.Fatalf("expected group delay tests for 自动选择, Streaming, and GLOBAL; got %v", gotTested)
+	}
+	if !slices.Contains(gotSelected, [2]string{"Streaming", "🇸🇬 新加坡 03"}) || !slices.Contains(gotSelected, [2]string{"GLOBAL", "🇯🇵 东京 01"}) {
+		t.Fatalf("expected auto SelectProxy switches for Streaming and GLOBAL; got %v", gotSelected)
+	}
+}
