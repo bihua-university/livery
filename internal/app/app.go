@@ -1891,17 +1891,73 @@ func (a *App) SetGroups(groups []model.ProxyGroup) {
 	}
 }
 
-// ActivePrimaryNode returns the primary selected outbound name for overview display.
+// ActivePrimaryNode returns the resolved outbound node name for overview display
+// according to the active proxy mode (rule, global, or direct).
 func (a *App) ActivePrimaryNode() string {
-	for _, g := range a.OrderedGroups() {
-		if g.Name != "GLOBAL" && g.Now != "" {
-			return g.Now
+	switch a.SettingsData.ProxyMode {
+	case model.ModeDirect:
+		return "DIRECT"
+	case model.ModeGlobal:
+		for _, g := range a.Groups {
+			if strings.EqualFold(g.Name, "GLOBAL") {
+				if leaf := a.resolveGroupLeaf(g.Name); leaf != "" {
+					return leaf
+				}
+				break
+			}
 		}
 	}
-	if len(a.Groups) > 0 && a.Groups[0].Now != "" {
-		return a.Groups[0].Now
+
+	for _, g := range a.OrderedGroups() {
+		if !strings.EqualFold(g.Name, "GLOBAL") {
+			if leaf := a.resolveGroupLeaf(g.Name); leaf != "" {
+				return leaf
+			}
+		}
+	}
+	if len(a.Groups) > 0 {
+		if leaf := a.resolveGroupLeaf(a.Groups[0].Name); leaf != "" {
+			return leaf
+		}
 	}
 	return "--"
+}
+
+// resolveGroupLeaf follows a group's selection through nested groups to the
+// underlying leaf outbound name, stopping on empty selections or cycles.
+func (a *App) resolveGroupLeaf(start string) string {
+	cur := strings.TrimSpace(start)
+	if cur == "" {
+		return ""
+	}
+	var visited [8]string
+	for step := range len(visited) {
+		idx := -1
+		for i := range a.Groups {
+			if a.Groups[i].Name == cur {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return cur
+		}
+		for i := range step {
+			if visited[i] == cur {
+				return cur
+			}
+		}
+		visited[step] = cur
+		next := strings.TrimSpace(a.Groups[idx].Now)
+		if next == "" {
+			if step == 0 {
+				return ""
+			}
+			return cur
+		}
+		cur = next
+	}
+	return cur
 }
 
 // OrderedGroups returns proxy groups prioritized with primary selector groups on top.

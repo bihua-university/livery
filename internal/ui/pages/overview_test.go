@@ -104,3 +104,81 @@ func TestOverviewTUNCardUsesCanonicalCopyAndServiceChip(t *testing.T) {
 		t.Fatalf("old elevated relaunch banner should not appear, texts: %v", tester.Texts())
 	}
 }
+
+func TestOverviewHeroCardFollowsProxyMode(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+	a.CoreInfo.Status = model.CoreRunning
+	a.SettingsData.ProxyMode = model.ModeRule
+	a.SetGroups([]model.ProxyGroup{
+		{Name: "节点选择", Type: "Selector", Now: "自动选择", All: []string{"自动选择", "🇭🇰 香港 01"}},
+		{Name: "自动选择", Type: "URLTest", Now: "🇯🇵 东京 01", All: []string{"🇯🇵 东京 01", "🇭🇰 香港 01"}},
+		{Name: "GLOBAL", Type: "Selector", Now: "🇸🇬 新加坡 03", All: []string{"节点选择", "🇸🇬 新加坡 03"}},
+	})
+	a.Nodes = map[string]model.ProxyNode{
+		"节点选择":      {Name: "节点选择", Type: "Selector", Delay: 62},
+		"自动选择":      {Name: "自动选择", Type: "URLTest", Delay: 62},
+		"GLOBAL":    {Name: "GLOBAL", Type: "Selector", Delay: 80},
+		"🇯🇵 东京 01":  {Name: "🇯🇵 东京 01", Type: "Trojan", Delay: 62},
+		"🇭🇰 香港 01":  {Name: "🇭🇰 香港 01", Type: "Trojan", Delay: 40},
+		"🇸🇬 新加坡 03": {Name: "🇸🇬 新加坡 03", Type: "Shadowsocks", Delay: 80},
+	}
+
+	render := func() *ui.Tester {
+		return ui.NewTester(func(c *ui.Context) {
+			p := theme.Light()
+			c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
+			Overview(c, a, p, theme.Scale(14))
+		}, 1120, 740)
+	}
+
+	ruleTester := render()
+	if !ruleTester.HasText("🇯🇵 东京 01") {
+		t.Fatalf("rule mode should display resolved rule node 🇯🇵 东京 01, texts: %v", ruleTester.Texts())
+	}
+
+	a.SettingsData.ProxyMode = model.ModeGlobal
+	globalTester := render()
+	if !globalTester.HasText("🇸🇬 新加坡 03") {
+		t.Fatalf("global mode should display GLOBAL node 🇸🇬 新加坡 03, texts: %v", globalTester.Texts())
+	}
+
+	a.SettingsData.ProxyMode = model.ModeDirect
+	directTester := render()
+	if !directTester.HasText("DIRECT") {
+		t.Fatalf("direct mode should display DIRECT, texts: %v", directTester.Texts())
+	}
+
+	// Clicking mode segments on Overview updates the status card directly.
+	if err := directTester.Click("全局"); err != nil {
+		t.Fatalf("Click(全局): %v", err)
+	}
+	if !directTester.HasText("🇸🇬 新加坡 03") {
+		t.Fatalf("switching to global mode should update overview status to 🇸🇬 新加坡 03, texts: %v", directTester.Texts())
+	}
+	if err := directTester.Click("规则"); err != nil {
+		t.Fatalf("Click(规则): %v", err)
+	}
+	if !directTester.HasText("🇯🇵 东京 01") {
+		t.Fatalf("switching to rule mode should update overview status to 🇯🇵 东京 01, texts: %v", directTester.Texts())
+	}
+	if err := directTester.Click("直连"); err != nil {
+		t.Fatalf("Click(直连): %v", err)
+	}
+	if !directTester.HasText("DIRECT") {
+		t.Fatalf("switching to direct mode should update overview status to DIRECT, texts: %v", directTester.Texts())
+	}
+
+	// Stopped core falls back to active profile name rather than DIRECT or stale nodes.
+	a.CoreInfo.Status = model.CoreStopped
+	stoppedTester := render()
+	if stoppedTester.HasText("DIRECT") {
+		t.Fatalf("stopped core should not show DIRECT as status headline, texts: %v", stoppedTester.Texts())
+	}
+}
