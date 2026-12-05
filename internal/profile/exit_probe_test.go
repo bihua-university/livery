@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -191,8 +192,12 @@ func TestManagerKeepsTheExitProbeAndMovesOffATakenPort(t *testing.T) {
 	if got := reopened.ExitProbe(); got != first {
 		t.Fatalf("the probe should outlive the run: %+v, want %+v", got, first)
 	}
-	if info, err := os.Stat(filepath.Join(dir, "exit-probe.json")); err != nil || info.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("the probe's login should be private to the user: %v %v", info, err)
+	info, err := os.Stat(filepath.Join(dir, "exit-probe.json"))
+	if err != nil {
+		t.Fatalf("stat exit-probe.json: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("the probe's login should be private to the user: %v", info.Mode().Perm())
 	}
 
 	busy, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(first.Port))

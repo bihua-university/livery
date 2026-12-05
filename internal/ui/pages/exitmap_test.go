@@ -203,7 +203,7 @@ func TestExitMapDoubleClickResetsTheView(t *testing.T) {
 }
 
 func painted(img *image.RGBA, box ui.Rect) (inked, tinted int) {
-	spread := func(a, b uint8) int { return max(int(a), int(b)) - min(int(a), int(b)) }
+	spread := func(a, b int) int { return max(a, b) - min(a, b) }
 	for y := int(box.Y) + 16; y < int(box.Y+box.H)-16; y++ {
 		for x := int(box.X) + 16; x < int(box.X+box.W)-16; x++ {
 			px := img.RGBAAt(x, y)
@@ -211,7 +211,16 @@ func painted(img *image.RGBA, box ui.Rect) (inked, tinted int) {
 				continue
 			}
 			inked++
-			if spread(px.R, px.G) > 24 || spread(px.G, px.B) > 24 {
+			// Average across 5 horizontal pixels to match LCD subpixel filters
+			// (such as Windows ClearType) on grayscale glyphs while keeping colored arcs.
+			var sumR, sumG, sumB int
+			for dx := -2; dx <= 2; dx++ {
+				p := img.RGBAAt(x+dx, y)
+				sumR += int(p.R)
+				sumG += int(p.G)
+				sumB += int(p.B)
+			}
+			if spread(sumR/5, sumG/5) > 24 || spread(sumG/5, sumB/5) > 24 {
 				tinted++
 			}
 		}

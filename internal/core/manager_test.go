@@ -114,7 +114,15 @@ func TestManagerStopResetsExternalAndStoppedState(t *testing.T) {
 	}
 }
 
+func useDirectSubprocess(t *testing.T) {
+	t.Helper()
+	prev := disableHostService
+	disableHostService = true
+	t.Cleanup(func() { disableHostService = prev })
+}
+
 func TestManagerUnexpectedExitAndRestartDoesNotDeadlock(t *testing.T) {
+	useDirectSubprocess(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -277,6 +285,7 @@ func TestResolveCoreDownloadTargetAndDirResolution(t *testing.T) {
 }
 
 func TestManagerCloseTerminatesProcessAndBlocksFutureStarts(t *testing.T) {
+	useDirectSubprocess(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
