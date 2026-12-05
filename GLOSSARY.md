@@ -27,3 +27,11 @@ _Avoid_: Admin relaunch mode
 **Direct Subprocess Mode**:
 The default execution mode in which Livery spawns and supervises the proxy core as a direct child process, used automatically whenever the Core Service is not installed.
 _Avoid_: Direct launch mode
+
+**Global Script**:
+A single Livery-managed JavaScript script that applies to every Mihomo profile when enabled.
+_Avoid_: Global Mixin, Extend JS, Global Override
+
+**Profile Script**:
+An optional, per-profile Livery-managed JavaScript script scoped to a single Mihomo profile when enabled.
+_Avoid_: Local Script, Chain Script
