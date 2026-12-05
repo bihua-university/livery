@@ -28,13 +28,15 @@ func Profiles(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
 				a.ShowNewProfileModal = true
 			}
 			ui.Spacer(c)
-			if components.ActionButton(c, p, s, icons.Code, a.Tr("查看运行配置", "Runtime Config")).Clicked() {
+			if components.ActionButton(c.Key("profiles-runtime-preview"), p, s, icons.Code, a.Tr("查看运行配置", "Runtime Config")).Clicked() {
 				a.OpenRuntimePreview()
 			}
 			if components.ActionButton(c, p, s, icons.Refresh, a.Tr("全部更新", "Update All")).Clicked() {
 				a.RefreshAllProfilesAsync()
 			}
 		})
+
+		globalScriptBar(c, a, p, s)
 
 		ui.Scroll(c.Key("profiles-scroll")).TrackScroll(&a.ProfilesScroll).Grow(1).MinHeight(0).Children(func() {
 			ui.Grid(c).Columns(2).Gap(12).Children(func() {
@@ -46,8 +48,63 @@ func Profiles(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
 	})
 }
 
+func globalScriptBar(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
+	isMihomo := model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo
+	ui.Row(c).
+		FillWidth().
+		Background(p.Card).
+		Border(1, p.CardBorder).
+		Radius(theme.RadiusXL).
+		Padding(10, 14).
+		Gap(12).
+		AlignItems(ui.Center).
+		Children(func() {
+			ui.Box(c).
+				Size(28, 28).
+				Shrink(0).
+				Radius(theme.RadiusMD).
+				Background(p.Surface).
+				Border(1, p.Border).
+				Center().
+				Children(func() {
+					ui.Icon(c, icons.Code).FontSize(14).TextColor(p.ForegroundSubtle)
+				})
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, a.Tr("全局扩展脚本", "Global Script")).FontSize(s.Base).FontWeight(600).TextColor(p.Foreground).SingleLine()
+					switch {
+					case !isMihomo:
+						components.StatusChip(c, s, a.Tr("仅 Mihomo 生效", "Mihomo only"), p.Tag, p.ForegroundSubtle, p.ForegroundSubtlest)
+					case a.SettingsData.GlobalScriptEnabled:
+						components.StatusChip(c, s, a.Tr("已启用", "Enabled"), p.SuccessSurface, p.SuccessSurfaceForeground, p.Success)
+					default:
+						components.StatusChip(c, s, a.Tr("未启用", "Disabled"), p.Tag, p.ForegroundSubtle, p.ForegroundSubtlest)
+					}
+				})
+				desc := a.Tr("通过 JavaScript main(config, profileName) 统一覆写 Mihomo 运行配置，关闭后还原原设置", "Transform Mihomo runtime configs via JavaScript main(config, profileName); disabling restores settings")
+				if !isMihomo {
+					desc = a.Tr("当前为 sing-box 核心模式，全局与单配置扩展脚本会自动跳过", "Extension scripts are skipped while sing-box core mode is active")
+				}
+				ui.Text(c, desc).FontSize(s.XS).TextColor(p.ForegroundSubtle).SingleLine()
+			})
+			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
+				sw := components.Toggle(c.Key("global-script-toggle"), p, &a.SettingsData.GlobalScriptEnabled).
+					Label(a.Tr("启用全局扩展脚本", "Enable Global Script")).
+					Disabled(!isMihomo || a.SavingScript || a.IsCoreBusy())
+				if sw.Changed() {
+					a.SetGlobalScriptEnabled(a.SettingsData.GlobalScriptEnabled)
+				}
+				if components.ActionButton(c.Key("global-script-edit"), p, s, icons.Edit, a.Tr("编辑脚本", "Edit Script")).
+					Disabled(!isMihomo || a.SavingScript).Clicked() {
+					a.OpenGlobalScriptEditor()
+				}
+			})
+		})
+}
+
 func profileCard(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, prof model.Profile) {
 	active := prof.ID == a.SettingsData.ActiveProfileID
+	isMihomo := model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo
 	box := ui.Column(c).
 		Background(p.Card).
 		Border(1, p.CardBorder).
@@ -62,6 +119,9 @@ func profileCard(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, 
 			ui.Text(c, prof.Name).FontSize(s.Base).FontWeight(600).TextColor(p.Foreground).Grow(1).SingleLine()
 			if active {
 				components.StatusChip(c, s, a.Tr("使用中", "Active"), p.SuccessSurface, p.SuccessSurfaceForeground, p.Success)
+			}
+			if isMihomo && prof.ScriptEnabled {
+				components.StatusChip(c, s, a.Tr("脚本", "Script"), p.ProgressSurface, p.ProgressSurfaceForeground, p.IconBlue)
 			}
 			kindLabel := a.Tr("本地", "Local")
 			if prof.Kind == "remote" {
@@ -104,6 +164,11 @@ func profileCard(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, 
 			components.IconActionButton(c, p, icons.Code, a.Tr("编辑配置", "Edit Config")).OnClick(func() {
 				a.OpenProfileEditor(id)
 			})
+			if isMihomo {
+				components.IconActionButton(c.Key("prof-script-"+id), p, icons.Edit, a.Tr("扩展脚本", "Profile Script")).OnClick(func() {
+					a.OpenProfileScriptEditor(id)
+				})
+			}
 			profCopy := prof
 			components.IconActionButton(c, p, icons.Sliders, a.Tr("覆写与属性", "Overrides & Info")).OnClick(func() {
 				a.MetaDraft = profCopy

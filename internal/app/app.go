@@ -162,13 +162,16 @@ type App struct {
 	ShowNewProfileModal bool
 	NewProfileName      string
 
-	EditingProfileID string
-	ShowEditorModal  bool
-	EditorTitle      string
-	EditorReadOnly   bool
-	EditorState      *editor.State
-	EditorError      string
-	SavingEditor     bool
+	EditingProfileID    string
+	EditorKind          EditorKind
+	ShowEditorModal     bool
+	EditorTitle         string
+	EditorReadOnly      bool
+	EditorScriptEnabled bool
+	EditorState         *editor.State
+	EditorError         string
+	SavingEditor        bool
+	SavingScript        bool
 
 	ShowMetaModal   bool
 	MetaDraft       model.Profile
@@ -195,9 +198,10 @@ type App struct {
 	// Settings draft buffers
 	SettingsScroll    ui.ScrollState
 	ProfilesScroll    ui.ScrollState
-	MixedPortDraft    string
-	DelayTimeoutDraft string
-	APIPortDraft      string
+	MixedPortDraft     string
+	DelayTimeoutDraft  string
+	ScriptTimeoutDraft string
+	APIPortDraft       string
 	TUNMTUDraft       string
 	UIFontDraft       float64
 	PendingToasts     []string
@@ -231,6 +235,7 @@ type App struct {
 	hasHiddenTraffic  bool
 	streamedCoreMem   atomic.Int64
 	overviewVisible   atomic.Bool
+	activeMixedPort   atomic.Int32
 	activePage        atomic.Value // stores string
 
 	mainRunner       func(func())
@@ -258,9 +263,10 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 		DraftRuleType:     "domain_suffix",
 		DraftRuleOut:      "direct",
 		DraftRulePrep:     true,
-		MixedPortDraft:    fmt.Sprintf("%d", s.MixedPort),
-		DelayTimeoutDraft: fmt.Sprint(s.DelayTestTimeoutMs),
-		APIPortDraft:      fmt.Sprintf("%d", s.ClashAPIPort),
+		MixedPortDraft:     fmt.Sprintf("%d", s.MixedPort),
+		DelayTimeoutDraft:  fmt.Sprint(s.DelayTestTimeoutMs),
+		ScriptTimeoutDraft: fmt.Sprint(s.ScriptTimeoutMs),
+		APIPortDraft:       fmt.Sprintf("%d", s.ClashAPIPort),
 		TUNMTUDraft:       fmt.Sprintf("%d", s.TUNMTU),
 		UIFontDraft:       float64(s.UIFontSize),
 		LocalIP:           detectLocalIPv4(),
@@ -282,6 +288,14 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 	a.GeoFiles = core.InspectGeoFiles(s, pm.DataDir())
 	a.exitSelect = a.selectExitProbe
 	a.exitNet = asn.New(func() string { return core.ASNDatabasePath(pm.Settings(), pm.DataDir()) })
+	pm.SetScriptLogger(func(level, msg string) {
+		a.OnLog(model.LogEntry{
+			Time:    time.Now(),
+			Level:   level,
+			Source:  "script",
+			Message: msg,
+		})
+	})
 	a.LogApp("info", fmt.Sprintf("Livery initialized (data: %s)", pm.DataDir()))
 	return a
 }
@@ -335,6 +349,7 @@ func (a *App) SwitchCoreType(ct model.CoreType) {
 		if wasRunning {
 			a.CM.Stop()
 		}
+		a.activeMixedPort.Store(0)
 		newInfo := a.CM.SetCoreType(ct, customPath)
 
 		a.UpdateUI(func() {
@@ -641,10 +656,12 @@ func (a *App) ReleaseLogsView() {
 // ReleaseEditorState drops the code editor buffer and syntax state when the editor modal closes.
 func (a *App) ReleaseEditorState() {
 	hadEditor := a.EditorState != nil
-	if hadEditor || a.EditorError != "" || a.EditingProfileID != "" || a.EditorTitle != "" {
+	if hadEditor || a.EditorError != "" || a.EditingProfileID != "" || a.EditorTitle != "" || a.EditorKind != EditorNone {
 		a.EditorState = nil
 		a.EditorError = ""
 		a.EditingProfileID = ""
+		a.EditorKind = EditorNone
+		a.EditorScriptEnabled = false
 		a.EditorTitle = ""
 		if hadEditor {
 			a.FreeOSMemoryAsync()
@@ -1096,7 +1113,7 @@ func (a *App) reconcileSystemProxyOnStartup() {
 		return
 	}
 	if a.CM.Info().Status == model.CoreRunning {
-		port := effectiveMixedPort(s)
+		port := a.activeEffectiveMixedPort(s)
 		if err := sysproxy.Enable("127.0.0.1", port, s.SystemProxyBypass); err != nil {
 			a.LogApp("warning", "Startup system proxy sync failed: "+err.Error())
 			s.SystemProxyEnabled = false
@@ -1133,7 +1150,7 @@ func (a *App) runProxyGuardTick() {
 	if !s.ProxyGuard || !s.SystemProxyEnabled {
 		return
 	}
-	port := effectiveMixedPort(s)
+	port := a.activeEffectiveMixedPort(s)
 	bypass := sysproxy.NormalizeBypass(s.SystemProxyBypass)
 	st, err := sysproxy.Current()
 	if err == nil && st.MatchesTarget("127.0.0.1", port, bypass) {
@@ -1533,7 +1550,7 @@ func (a *App) startCoreLocked(tryAttach bool) {
 	if _, err := a.PM.PrepareExitProbe(); err != nil {
 		a.LogApp("warning", "Exit map probe unavailable, exits are placed by name: "+err.Error())
 	}
-	runtimePath, _, err := a.PM.CompileActive()
+	runtimePath, compiled, err := a.PM.CompileActive()
 	if err != nil {
 		a.LogApp("error", "Compile active profile failed: "+err.Error())
 		a.UpdateUI(func() {
@@ -1541,6 +1558,7 @@ func (a *App) startCoreLocked(tryAttach bool) {
 		})
 		return
 	}
+	a.recordActiveMixedPort(compiled, a.PM.Settings())
 	if a.shuttingDown.Load() {
 		return
 	}
@@ -1588,6 +1606,7 @@ func (a *App) StopCore() {
 	wasExternal := a.CM.Info().External
 	coreName := model.CoreDisplayName(a.PM.Settings().CoreType)
 	a.CM.Stop()
+	a.activeMixedPort.Store(0)
 	a.coreOpMu.Unlock()
 	a.UpdateUI(func() {
 		if wasExternal {
@@ -1634,6 +1653,19 @@ func (a *App) RestartCore() {
 		}
 	})
 
+	settings := a.PM.Settings()
+	compiled, checkErr := a.PM.RenderActive(settings)
+	if checkErr == nil && a.CM.Info().Found {
+		checkErr = a.checkCompiledConfig(settings.CoreType, compiled)
+	}
+	if checkErr != nil {
+		a.LogApp("error", "Restart aborted due to config error: "+checkErr.Error())
+		a.UpdateUI(func() {
+			a.Notify(a.Tr("配置校验失败，已保持当前核心运行：", "Config check failed; keeping core running: ") + checkErr.Error())
+		})
+		return
+	}
+
 	a.CM.Stop()
 	a.startCoreLocked(false)
 }
@@ -1647,7 +1679,7 @@ func (a *App) SetSystemProxy(enable bool) {
 	}
 
 	s := a.PM.Settings()
-	port := effectiveMixedPort(s)
+	port := a.activeEffectiveMixedPort(s)
 	var err error
 	if enable {
 		err = sysproxy.Enable("127.0.0.1", port, s.SystemProxyBypass)
@@ -2042,8 +2074,12 @@ func (a *App) ModeLabel(m model.ProxyMode) string {
 	}
 }
 
-// ActivateProfile switches the active profile and restarts the core if running.
+// ActivateProfile switches the active profile and reloads or restarts the core if running.
 func (a *App) ActivateProfile(id string) {
+	if a.CoreInfo.Status == model.CoreRunning && !a.CoreInfo.External && model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo {
+		a.activateProfileLiveMihomo(id)
+		return
+	}
 	if err := a.PM.SetActive(id); err != nil {
 		a.Notify(err.Error())
 		return
@@ -2120,16 +2156,20 @@ func (a *App) RefreshProfileAsync(id string) {
 	a.Notify(a.Tr("正在更新订阅...", "Updating subscription..."))
 	go func() {
 		updated, err := a.PM.RefreshRemote(context.Background(), id)
+		if err != nil {
+			a.UpdateUI(func() {
+				a.Profiles = a.PM.Profiles()
+				a.Notify(a.Tr("更新失败: ", "Update failed: ") + err.Error())
+			})
+			return
+		}
+		if updated.ID == a.PM.Settings().ActiveProfileID {
+			a.applyRefreshedActiveProfile(updated)
+			return
+		}
 		a.UpdateUI(func() {
 			a.Profiles = a.PM.Profiles()
-			if err != nil {
-				a.Notify(a.Tr("更新失败: ", "Update failed: ") + err.Error())
-				return
-			}
 			a.Notify(a.Tr("订阅已更新: ", "Updated: ") + updated.Name)
-			if updated.ID == a.SettingsData.ActiveProfileID && a.CoreInfo.Status == model.CoreRunning {
-				go a.RestartCore()
-			}
 		})
 	}()
 }
@@ -2139,12 +2179,21 @@ func (a *App) RefreshAllProfilesAsync() {
 	a.Notify(a.Tr("正在更新全部远程订阅...", "Updating all remote profiles..."))
 	go func() {
 		count := 0
+		activeID := a.PM.Settings().ActiveProfileID
+		var refreshedActive *model.Profile
 		for _, p := range a.PM.Profiles() {
 			if p.Kind == "remote" {
-				if _, err := a.PM.RefreshRemote(context.Background(), p.ID); err == nil {
+				if updated, err := a.PM.RefreshRemote(context.Background(), p.ID); err == nil {
 					count++
+					if updated.ID == activeID {
+						cp := updated
+						refreshedActive = &cp
+					}
 				}
 			}
+		}
+		if refreshedActive != nil {
+			a.applyRefreshedActiveProfile(*refreshedActive)
 		}
 		a.UpdateUI(func() {
 			a.Profiles = a.PM.Profiles()
@@ -2170,8 +2219,10 @@ func (a *App) OpenProfileEditor(id string) {
 		buf.SetLanguage(editor.LanguageFor("config.yaml"))
 		a.EditorTitle = a.Tr("编辑配置 YAML", "Edit Profile YAML")
 	}
+	a.EditorKind = EditorProfile
 	a.EditingProfileID = id
 	a.EditorReadOnly = false
+	a.EditorScriptEnabled = false
 	a.EditorError = ""
 	a.EditorState = &editor.State{Buffer: buf}
 	a.ShowEditorModal = true
@@ -2190,9 +2241,11 @@ func (a *App) OpenRuntimePreview() {
 	} else {
 		buf.SetLanguage(editor.LanguageFor("runtime.yaml"))
 	}
+	a.EditorKind = EditorRuntime
 	a.EditingProfileID = ""
 	a.EditorTitle = a.Tr("编译后的运行时配置 (只读)", "Compiled Runtime Config (Read-Only)")
 	a.EditorReadOnly = true
+	a.EditorScriptEnabled = false
 	a.EditorError = ""
 	a.EditorState = &editor.State{Buffer: buf}
 	a.ShowEditorModal = true
@@ -2201,6 +2254,10 @@ func (a *App) OpenRuntimePreview() {
 // SaveEditorProfileAsync validates and persists the currently open editor buffer off the UI thread.
 func (a *App) SaveEditorProfileAsync() {
 	if a.SavingEditor || a.EditorState == nil || a.EditorState.Buffer == nil || a.EditorReadOnly {
+		return
+	}
+	if a.EditorKind == EditorGlobalScript || a.EditorKind == EditorProfileScript {
+		a.saveEditorScriptAsync()
 		return
 	}
 	profileID := a.EditingProfileID
@@ -2217,7 +2274,7 @@ func (a *App) SaveEditorProfileAsync() {
 		if saveErr == nil && coreFound {
 			checkBytes := content
 			if hasProf {
-				compiled, cErr := profile.CompileForCore(content, prof, settings)
+				compiled, cErr := a.PM.Render(prof, content, settings, profile.RenderOptions{IncludeProbe: false, LogOutput: true})
 				if cErr != nil {
 					saveErr = cErr
 				} else {
@@ -2225,25 +2282,7 @@ func (a *App) SaveEditorProfileAsync() {
 				}
 			}
 			if saveErr == nil {
-				pattern := "livery-check-*.yaml"
-				if model.NormalizeCoreType(settings.CoreType) == model.CoreSingBox {
-					pattern = "livery-check-*.json"
-				}
-				if tmp, err := os.CreateTemp("", pattern); err == nil {
-					tmpPath := tmp.Name()
-					_, writeErr := tmp.Write(checkBytes)
-					closeErr := tmp.Close()
-					if writeErr != nil {
-						saveErr = writeErr
-					} else if closeErr != nil {
-						saveErr = closeErr
-					} else {
-						saveErr = a.CM.CheckConfig(tmpPath)
-					}
-					_ = os.Remove(tmpPath)
-				} else {
-					saveErr = err
-				}
+				saveErr = a.checkCompiledConfig(settings.CoreType, checkBytes)
 			}
 		}
 

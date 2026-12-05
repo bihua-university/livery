@@ -274,6 +274,26 @@ func settingsMihomoSection(c *ui.Context, a *app.App, p theme.Palette, s theme.T
 
 			components.SettingDivider(c, p)
 
+			components.SettingItem(c, p, s,
+				a.Tr("扩展脚本执行超时 (ms)", "Extension script timeout (ms)"),
+				a.Tr("单次 JavaScript 扩展脚本执行上限（500–30000 毫秒），超时自动中断", "Max time for a single JavaScript extension script run (500–30000 ms) before interruption"),
+				nil,
+				func() {
+					submit := ui.TextInput(c.Key("script-timeout"), &a.ScriptTimeoutDraft).Width(92).Submitted()
+					save := components.IconActionButton(c.Key("save-script-timeout"), p, icons.Check, a.Tr("保存脚本超时", "Save script timeout")).Disabled(a.SavingPreference)
+					if submit || save.Clicked() {
+						ms, err := strconv.Atoi(strings.TrimSpace(a.ScriptTimeoutDraft))
+						if err != nil || ms < model.MinScriptTimeoutMs || ms > model.MaxScriptTimeoutMs {
+							a.Notify(a.Tr("脚本超时须为 500–30000 毫秒", "Enter a script timeout from 500 to 30000 ms"))
+							return
+						}
+						a.SavePreference(func(s *model.AppSettings) { s.ScriptTimeoutMs = ms }, nil)
+					}
+				},
+			)
+
+			components.SettingDivider(c, p)
+
 			components.SettingSubheader(c, p, s, a.Tr("DNS 缓存", "DNS Cache"), func() {
 				if components.ActionButton(c.Key("dns-cache-flush"), p, s, icons.Refresh, a.Tr("清理缓存", "Clear cache")).Disabled(a.CoreInfo.Status != model.CoreRunning || a.FlushingDNS).Clicked() {
 					a.FlushDNSCaches()

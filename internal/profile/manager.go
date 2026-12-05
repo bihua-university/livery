@@ -32,7 +32,8 @@ type Manager struct {
 	profiles []model.Profile
 
 	// probe is the exit probe's entry (exit_probe.go).
-	probe model.ExitProbe
+	probe     model.ExitProbe
+	scriptLog ScriptLogFunc
 }
 
 // NewManager initializes the data directories and loads saved settings and profiles.
@@ -61,6 +62,82 @@ func NewManager(dataDir string) (*Manager, error) {
 		_ = m.SaveSettings(m.settings)
 	}
 	return m, nil
+}
+
+// SetScriptLogger registers a callback receiving console.* output from extension scripts.
+func (m *Manager) SetScriptLogger(fn ScriptLogFunc) {
+	m.mu.Lock()
+	m.scriptLog = fn
+	m.mu.Unlock()
+}
+
+// GlobalScriptPath returns the managed Global Script file path.
+func (m *Manager) GlobalScriptPath() string {
+	return filepath.Join(m.dataDir, "global_script.js")
+}
+
+// ProfileScriptPath returns the managed Profile Script file path for profile id.
+func (m *Manager) ProfileScriptPath(id string) string {
+	return filepath.Join(m.dataDir, "scripts", id+".js")
+}
+
+// ReadGlobalScript returns the managed Global Script text, or empty string if not created yet.
+func (m *Manager) ReadGlobalScript() (string, error) {
+	return readOptionalScript(m.GlobalScriptPath())
+}
+
+// WriteGlobalScript saves the managed Global Script atomically.
+func (m *Manager) WriteGlobalScript(content string) error {
+	return writeAtomic(m.GlobalScriptPath(), []byte(content))
+}
+
+// ReadProfileScript returns the managed Profile Script text for profile id, or empty string if absent.
+func (m *Manager) ReadProfileScript(id string) (string, error) {
+	if _, ok := m.byID(id); !ok {
+		return "", fmt.Errorf("profile %q not found", id)
+	}
+	return readOptionalScript(m.ProfileScriptPath(id))
+}
+
+// WriteProfileScript saves the managed Profile Script for profile id atomically.
+func (m *Manager) WriteProfileScript(id, content string) error {
+	if _, ok := m.byID(id); !ok {
+		return fmt.Errorf("profile %q not found", id)
+	}
+	path := m.ProfileScriptPath(id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return writeAtomic(path, []byte(content))
+}
+
+// SetProfileScriptEnabled persists the per-profile script toggle.
+func (m *Manager) SetProfileScriptEnabled(id string, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.profiles {
+		if m.profiles[i].ID == id {
+			old := m.profiles[i].ScriptEnabled
+			m.profiles[i].ScriptEnabled = enabled
+			if err := m.saveProfilesLocked(); err != nil {
+				m.profiles[i].ScriptEnabled = old
+				return err
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("profile %q not found", id)
+}
+
+func readOptionalScript(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 // DataDir returns the root directory for Livery data.
@@ -234,6 +311,7 @@ func (m *Manager) UpdateProfileMeta(updated model.Profile) error {
 		if m.profiles[i].ID == updated.ID {
 			updated.FileName = m.profiles[i].FileName
 			updated.Format = m.profiles[i].Format
+			updated.ScriptEnabled = m.profiles[i].ScriptEnabled
 			m.profiles[i] = updated
 			return m.saveProfilesLocked()
 		}
@@ -439,6 +517,12 @@ func (m *Manager) Duplicate(id string) (model.Profile, error) {
 	if err := os.WriteFile(m.ProfilePath(cp), raw, 0o644); err != nil {
 		return model.Profile{}, err
 	}
+	if scriptRaw, err := os.ReadFile(m.ProfileScriptPath(src.ID)); err == nil {
+		dstScript := m.ProfileScriptPath(cp.ID)
+		if err := os.MkdirAll(filepath.Dir(dstScript), 0o755); err == nil {
+			_ = writeAtomic(dstScript, scriptRaw)
+		}
+	}
 	m.mu.Lock()
 	m.profiles = append(m.profiles, cp)
 	err = m.saveProfilesLocked()
@@ -465,6 +549,7 @@ func (m *Manager) Delete(id string) error {
 	}
 	target := m.profiles[idx]
 	_ = os.Remove(m.ProfilePath(target))
+	_ = os.Remove(m.ProfileScriptPath(target.ID))
 	m.profiles = append(m.profiles[:idx], m.profiles[idx+1:]...)
 	if m.settings.ActiveProfileID == id {
 		m.settings.ActiveProfileID = m.profiles[0].ID
@@ -492,6 +577,77 @@ func (m *Manager) SaveRuntimeConfig(compiled []byte) (string, error) {
 	return path, writeAtomic(path, compiled)
 }
 
+// RenderOptions customizes compilation for live execution, dry-run validation, or silent inspection.
+type RenderOptions struct {
+	IncludeProbe   bool
+	LogOutput      bool
+	GlobalEnabled  *bool
+	GlobalSource   *string
+	ProfileEnabled *bool
+	ProfileSource  *string
+}
+
+// Render compiles raw profile bytes under settings and optional script overrides without writing runtime config.
+func (m *Manager) Render(prof model.Profile, raw []byte, settings model.AppSettings, opts RenderOptions) ([]byte, error) {
+	var probe model.ExitProbe
+	if opts.IncludeProbe {
+		probe = m.ExitProbe()
+	}
+	var scripts mihomoScripts
+	if model.NormalizeCoreType(settings.CoreType) == model.CoreMihomo {
+		scripts.TimeoutMs = settings.ScriptTimeoutMs
+		if opts.LogOutput {
+			m.mu.RLock()
+			scripts.OnLog = m.scriptLog
+			m.mu.RUnlock()
+		}
+		globalOn := settings.GlobalScriptEnabled
+		if opts.GlobalEnabled != nil {
+			globalOn = *opts.GlobalEnabled
+		}
+		if globalOn {
+			if opts.GlobalSource != nil {
+				scripts.GlobalSource = *opts.GlobalSource
+			} else {
+				src, err := m.ReadGlobalScript()
+				if err != nil {
+					return nil, fmt.Errorf("read global script: %w", err)
+				}
+				scripts.GlobalSource = src
+			}
+		}
+		profileOn := prof.ScriptEnabled
+		if opts.ProfileEnabled != nil {
+			profileOn = *opts.ProfileEnabled
+		}
+		if profileOn {
+			if opts.ProfileSource != nil {
+				scripts.ProfileSource = *opts.ProfileSource
+			} else {
+				src, err := readOptionalScript(m.ProfileScriptPath(prof.ID))
+				if err != nil {
+					return nil, fmt.Errorf("read profile script: %w", err)
+				}
+				scripts.ProfileSource = src
+			}
+		}
+	}
+	return compileForCore(raw, prof, settings, probe, scripts)
+}
+
+// RenderProfileByID compiles a stored profile by ID without writing runtime config.
+func (m *Manager) RenderProfileByID(id string, settings model.AppSettings, opts RenderOptions) ([]byte, error) {
+	prof, ok := m.byID(id)
+	if !ok {
+		return nil, fmt.Errorf("profile %q not found", id)
+	}
+	raw, err := os.ReadFile(m.ProfilePath(prof))
+	if err != nil {
+		return nil, err
+	}
+	return m.Render(prof, raw, settings, opts)
+}
+
 // RenderActive compiles proposed settings, with the exit probe's entry, without replacing the
 // running core's file.
 func (m *Manager) RenderActive(settings model.AppSettings) ([]byte, error) {
@@ -499,11 +655,7 @@ func (m *Manager) RenderActive(settings model.AppSettings) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("no active profile")
 	}
-	raw, err := os.ReadFile(m.ProfilePath(prof))
-	if err != nil {
-		return nil, err
-	}
-	return compileForCore(raw, prof, settings, m.ExitProbe())
+	return m.RenderProfileByID(prof.ID, settings, RenderOptions{IncludeProbe: true, LogOutput: true})
 }
 
 // ActiveRules parses routing rules from the active profile without writing runtime config to disk.
@@ -512,11 +664,7 @@ func (m *Manager) ActiveRules() []model.RuleEntry {
 	if !ok {
 		return nil
 	}
-	raw, err := os.ReadFile(m.ProfilePath(prof))
-	if err != nil {
-		return nil
-	}
-	compiled, err := CompileForCore(raw, prof, m.Settings())
+	compiled, err := m.RenderProfileByID(prof.ID, m.Settings(), RenderOptions{IncludeProbe: false, LogOutput: false})
 	if err != nil {
 		return nil
 	}

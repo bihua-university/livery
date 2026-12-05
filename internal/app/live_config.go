@@ -146,6 +146,7 @@ func (a *App) patchInbound(client *clashapi.Client, session time.Time, want mode
 }
 
 func (a *App) recordLiveConfig(payload []byte) {
+	a.recordActiveMixedPort(payload, a.PM.Settings())
 	if _, err := a.PM.SaveRuntimeConfig(payload); err != nil {
 		a.LogApp("warning", "Could not write the applied runtime configuration: "+err.Error())
 	}
@@ -156,7 +157,7 @@ func (a *App) syncMixedPort() {
 	defer a.sysproxyMu.Unlock()
 	s := a.PM.Settings()
 	if s.SystemProxyEnabled && !a.shuttingDown.Load() {
-		if err := sysproxy.Enable("127.0.0.1", effectiveMixedPort(s), s.SystemProxyBypass); err != nil {
+		if err := sysproxy.Enable("127.0.0.1", a.activeEffectiveMixedPort(s), s.SystemProxyBypass); err != nil {
 			a.UpdateUI(func() { a.Notify(a.Tr("系统代理更新失败：", "System proxy update failed: ") + err.Error()) })
 		}
 	}

@@ -1322,3 +1322,158 @@ func TestE2EOverviewModeStatusAndExitMapAutoSelect(t *testing.T) {
 		t.Fatalf("expected auto SelectProxy switches for Streaming and GLOBAL; got %v", gotSelected)
 	}
 }
+
+func (h *e2eHarness) replaceEditorText(text string) {
+	h.t.Helper()
+	if _, err := h.call("act", map[string]any{
+		"window": h.winID,
+		"key":    "editor-view",
+		"action": "setValue",
+		"text":   text,
+	}); err == nil {
+		h.idle(1500)
+		return
+	}
+	h.mustCall("act", map[string]any{
+		"window": h.winID,
+		"key":    "editor-view",
+		"action": "focus",
+	})
+	h.idle(500)
+	h.mustCall("input", map[string]any{
+		"window": h.winID,
+		"events": []map[string]any{
+			{"type": "key", "key": "CmdOrCtrl+A"},
+			{"type": "key", "key": "Backspace"},
+			{"type": "text", "text": text},
+		},
+	})
+	h.waitUntil(3*time.Second, "editor buffer updated", func(nodes []autoNode) bool {
+		ed, ok := findByKey(nodes, "editor-view")
+		return ok && ed.Value == text
+	})
+}
+
+func TestE2EExtensionScriptsWorkflow(t *testing.T) {
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(stopped.Close)
+
+	settings := baseTestSettings(stopped.Listener.Addr().(*net.TCPAddr).Port)
+	h := launchE2EApp(t, settings)
+	origMixedPort := h.readSettings().MixedPort
+
+	// 1. Profiles page renders the Global Script bar and opens the shared editor with starter template.
+	h.pressKey("nav-profiles")
+	h.waitUntil(5*time.Second, "global script bar visible", func(nodes []autoNode) bool {
+		_, hasToggle := findByKey(nodes, "global-script-toggle")
+		_, hasEdit := findByKey(nodes, "global-script-edit")
+		return hasToggle && hasEdit && hasNodeText(nodes, "全局扩展脚本") && hasNodeText(nodes, "未启用")
+	})
+
+	h.pressKey("global-script-edit")
+	h.waitUntil(5*time.Second, "script editor modal open with starter template", func(nodes []autoNode) bool {
+		ed, ok := findByKey(nodes, "editor-view")
+		_, hasImport := findByKey(nodes, "editor-import-file")
+		_, hasEnable := findByKey(nodes, "editor-script-enable")
+		return ok && hasImport && hasEnable && strings.Contains(ed.Value, "function main(config, profileName)")
+	})
+
+	// 2. Broken script is rejected inline without closing modal or enabling Global Script.
+	h.pressKey("editor-script-enable")
+	h.replaceEditorText(`function main(config) { throw new Error("e2e-boom"); }`)
+	h.pressKey("editor-save")
+	h.waitUntil(5*time.Second, "invalid script shows inline error", func(nodes []autoNode) bool {
+		_, stillOpen := findByKey(nodes, "editor-view")
+		return stillOpen && hasNodeText(nodes, "e2e-boom")
+	})
+	if h.readSettings().GlobalScriptEnabled {
+		t.Fatal("expected GlobalScriptEnabled to remain false after validation error")
+	}
+
+	// 3. Valid Global Script saves, persists, overrides mixed-port & tun.stack, and logs via console.log.
+	globalScript := `function main(config, profileName) { console.log("e2e-global-ok", profileName); config["mixed-port"] = 17899; config.tun = { enable: true, stack: "gvisor" }; config.rules = ["DOMAIN-SUFFIX,global.example,DIRECT", ...(config.rules || [])]; return config; }`
+	h.replaceEditorText(globalScript)
+	h.pressKey("editor-save")
+	h.waitUntil(5*time.Second, "valid global script saved and enabled", func(nodes []autoNode) bool {
+		_, open := findByKey(nodes, "editor-view")
+		return !open && hasNodeText(nodes, "已启用") && h.readSettings().GlobalScriptEnabled
+	})
+
+	// 4. Add a Profile Script on the active profile to verify Global -> Profile chaining.
+	activeID := h.readSettings().ActiveProfileID
+	h.pressKey("prof-script-" + activeID)
+	h.waitUntil(5*time.Second, "profile script editor open", func(nodes []autoNode) bool {
+		_, ok := findByKey(nodes, "editor-view")
+		return ok && hasNodeText(nodes, "编辑扩展脚本:")
+	})
+	h.pressKey("editor-script-enable")
+	profileScript := `function main(config) { config["log-level"] = "debug"; config.rules = ["DOMAIN-SUFFIX,profile.example,DIRECT", ...(config.rules || [])]; return config; }`
+	h.replaceEditorText(profileScript)
+	h.pressKey("editor-save")
+	h.waitUntil(5*time.Second, "profile script saved with card badge", func(nodes []autoNode) bool {
+		_, open := findByKey(nodes, "editor-view")
+		return !open && hasNodeText(nodes, "脚本")
+	})
+
+	// 5. Runtime Config preview reflects both scripts' overrides while preserving the tun.enable gate.
+	h.pressKey("profiles-runtime-preview")
+	nodes := h.waitUntil(5*time.Second, "runtime preview shows script output", func(nodes []autoNode) bool {
+		ed, ok := findByKey(nodes, "editor-view")
+		return ok && strings.Contains(ed.Value, "global.example") && strings.Contains(ed.Value, "profile.example")
+	})
+	preview, _ := findByKey(nodes, "editor-view")
+	if !strings.Contains(preview.Value, "mixed-port: 17899") ||
+		!strings.Contains(preview.Value, "log-level: debug") ||
+		!strings.Contains(preview.Value, "stack: gvisor") ||
+		!strings.Contains(preview.Value, "enable: false") {
+		t.Fatalf("unexpected compiled runtime preview:\n%s", preview.Value)
+	}
+	h.pressKey("editor-close")
+	h.waitUntil(5*time.Second, "runtime preview closed", func(nodes []autoNode) bool {
+		_, open := findByKey(nodes, "editor-view")
+		return !open
+	})
+
+	// 6. Disabling Global Script immediately restores original mixed-port while keeping Profile Script active.
+	h.pressKey("global-script-toggle")
+	h.waitUntil(5*time.Second, "global script disabled", func(_ []autoNode) bool {
+		return !h.readSettings().GlobalScriptEnabled
+	})
+	h.pressKey("profiles-runtime-preview")
+	nodes = h.waitUntil(5*time.Second, "runtime preview restored after disabling global script", func(nodes []autoNode) bool {
+		ed, ok := findByKey(nodes, "editor-view")
+		return ok && strings.Contains(ed.Value, "profile.example") && !strings.Contains(ed.Value, "global.example")
+	})
+	preview, _ = findByKey(nodes, "editor-view")
+	if !strings.Contains(preview.Value, fmt.Sprintf("mixed-port: %d", origMixedPort)) {
+		t.Fatalf("expected original mixed-port %d restored:\n%s", origMixedPort, preview.Value)
+	}
+	h.pressKey("editor-close")
+
+	// 7. Logs page shows console.log output captured from the moejs sandbox.
+	h.pressKey("nav-logs")
+	h.waitUntil(5*time.Second, "script console.log entry visible in Logs", func(nodes []autoNode) bool {
+		return hasNodeText(nodes, "e2e-global-ok")
+	})
+
+	// 8. Settings page persists configurable script timeout and sing-box switch shows Mihomo-only notice.
+	h.pressKey("nav-settings")
+	h.waitUntil(5*time.Second, "script timeout input visible", func(nodes []autoNode) bool {
+		_, ok := findByKey(nodes, "script-timeout")
+		return ok
+	})
+	h.setValueKey("script-timeout", "8000")
+	h.pressKey("save-script-timeout")
+	h.waitUntil(5*time.Second, "script timeout persisted", func(_ []autoNode) bool {
+		return h.readSettings().ScriptTimeoutMs == 8000
+	})
+
+	h.pressLabelWithin("set-core-type-seg", "sing-box")
+	h.waitUntil(5*time.Second, "core switched to sing-box", func(_ []autoNode) bool {
+		return h.readSettings().CoreType == model.CoreSingBox
+	})
+	h.pressKey("nav-profiles")
+	h.waitUntil(5*time.Second, "profiles shows Mihomo-only notice in sing-box mode", func(nodes []autoNode) bool {
+		return hasNodeText(nodes, "仅 Mihomo 生效")
+	})
+}

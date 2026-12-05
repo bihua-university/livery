@@ -142,7 +142,7 @@ func TestSettingsTUNBypassPrivateRouteCheckbox(t *testing.T) {
 	if !tester.HasText("绕过私有路由") {
 		t.Fatalf("expected 绕过私有路由 checkbox, texts: %v", tester.Texts())
 	}
-	tester.Scroll(480, 450, 0, 450)
+	tester.Scroll(480, 450, 0, 520)
 	if err := tester.Click("绕过私有路由"); err != nil {
 		t.Fatalf("Click(绕过私有路由): %v", err)
 	}
@@ -242,7 +242,7 @@ func TestSettingsGeoSourceSelection(t *testing.T) {
 		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
 		Settings(c, a, p, theme.Scale(14))
 	}, 960, 900)
-	tester.Scroll(480, 450, 0, 750)
+	tester.Scroll(480, 450, 0, 820)
 	if !tester.HasText("数据库下载源") {
 		t.Fatalf("expected 数据库下载源 setting row, texts: %v", tester.Texts())
 	}

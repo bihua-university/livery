@@ -184,6 +184,7 @@ type Profile struct {
 	UpdatedAt       time.Time        `json:"updated_at"`
 	Usage           SubscriptionInfo `json:"usage"`
 	Override        ProfileOverride  `json:"override"`
+	ScriptEnabled   bool             `json:"script_enabled,omitempty"`
 	LastError       string           `json:"last_error,omitempty"`
 }
 
@@ -206,6 +207,8 @@ type AppSettings struct {
 	TCPConcurrent      *bool    `json:"tcp_concurrent,omitempty"`
 	IPv6               *bool    `json:"ipv6,omitempty"`
 	GeoDataLoader      string   `json:"geodata_loader,omitempty"`
+	GlobalScriptEnabled bool    `json:"global_script_enabled,omitempty"`
+	ScriptTimeoutMs    int      `json:"script_timeout_ms,omitempty"`
 
 	// Routing & system proxy
 	CloseConnectionsOnSwitch bool `json:"close_connections_on_switch"`
@@ -310,6 +313,9 @@ const (
 	DefaultMixedPort          = 7890
 	DefaultDelayTestURL       = "http://www.gstatic.com/generate_204"
 	DefaultDelayTestTimeoutMs = 5000
+	DefaultScriptTimeoutMs    = 5000
+	MinScriptTimeoutMs        = 500
+	MaxScriptTimeoutMs        = 30000
 	DefaultTUNStack           = "mixed"
 	DefaultTUNMTU             = 9000
 	DefaultTUNInterfaceName   = "sing-tun"
@@ -332,6 +338,7 @@ func DefaultSettings() AppSettings {
 		LogLevel:                "info",
 		DelayTestURL:            DefaultDelayTestURL,
 		DelayTestTimeoutMs:      DefaultDelayTestTimeoutMs,
+		ScriptTimeoutMs:         DefaultScriptTimeoutMs,
 		ProxyMode:               ModeRule,
 		SystemProxyBypass:       sysproxy.DefaultBypass(),
 		ProxyGuard:              false,
@@ -373,6 +380,9 @@ func (s AppSettings) WithDefaults() AppSettings {
 	s.DelayTestURL = cmp.Or(s.DelayTestURL, def.DelayTestURL)
 	if s.DelayTestTimeoutMs <= 0 {
 		s.DelayTestTimeoutMs = def.DelayTestTimeoutMs
+	}
+	if s.ScriptTimeoutMs < MinScriptTimeoutMs || s.ScriptTimeoutMs > MaxScriptTimeoutMs {
+		s.ScriptTimeoutMs = def.ScriptTimeoutMs
 	}
 	s.TUNStack = cmp.Or(s.TUNStack, def.TUNStack)
 	if s.TUNMTU <= 0 {

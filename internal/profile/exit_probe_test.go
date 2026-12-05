@@ -31,7 +31,7 @@ listeners:
 rules:
   - MATCH,Proxy
 `)
-	out, err := compileMihomo(raw, model.Profile{}, model.DefaultSettings(), testProbe)
+	out, err := compileMihomo(raw, model.Profile{}, model.DefaultSettings(), testProbe, mihomoScripts{})
 	if err != nil {
 		t.Fatal(err)
 	}

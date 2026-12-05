@@ -15,10 +15,10 @@ import (
 // into a ready-to-run configuration for settings.CoreType without mutating the source profile.
 // It opens no exit probe: what a core runs comes from Manager.RenderActive.
 func CompileForCore(raw []byte, prof model.Profile, settings model.AppSettings) ([]byte, error) {
-	return compileForCore(raw, prof, settings, model.ExitProbe{})
+	return compileForCore(raw, prof, settings, model.ExitProbe{}, mihomoScripts{})
 }
 
-func compileForCore(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe) ([]byte, error) {
+func compileForCore(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe, scripts mihomoScripts) ([]byte, error) {
 	if model.NormalizeCoreType(settings.CoreType) == model.CoreSingBox {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -30,16 +30,16 @@ func compileForCore(raw []byte, prof model.Profile, settings model.AppSettings, 
 		}
 		return compileSingBox(raw, prof, settings, probe)
 	}
-	return compileMihomo(raw, prof, settings, probe)
+	return compileMihomo(raw, prof, settings, probe, scripts)
 }
 
 // CompileMihomo merges a raw Clash/Mihomo YAML (or sing-box JSON / URI) profile with
 // AppSettings, ProfileOverride, and CustomRules into a ready-to-run Mihomo YAML config.
 func CompileMihomo(raw []byte, prof model.Profile, settings model.AppSettings) ([]byte, error) {
-	return compileMihomo(raw, prof, settings, model.ExitProbe{})
+	return compileMihomo(raw, prof, settings, model.ExitProbe{}, mihomoScripts{})
 }
 
-func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe) ([]byte, error) {
+func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe, scripts mihomoScripts) ([]byte, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("empty profile")
@@ -94,20 +94,7 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 	}
 
 	// 3. Clash API controller injection (required for telemetry, proxies, connections, rules).
-	host := settings.ClashAPIHost
-	if host == "" {
-		host = model.DefaultClashAPIHost
-	}
-	port := settings.ClashAPIPort
-	if port <= 0 {
-		port = model.DefaultClashAPIPort
-	}
-	cfg["external-controller"] = fmt.Sprintf("%s:%d", host, port)
-	if settings.ClashAPISecret != "" {
-		cfg["secret"] = settings.ClashAPISecret
-	} else {
-		delete(cfg, "secret")
-	}
+	applyMihomoController(cfg, settings)
 	if settings.ProxyMode != "" {
 		cfg["mode"] = string(settings.ProxyMode)
 	}
@@ -224,6 +211,30 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 		cfg["geox-url"] = geox
 	}
 
+	// 5c. Extension scripts (Global Script -> Profile Script) run after AppSettings so script
+	// overrides take precedence without mutating persisted settings, followed by Livery invariants.
+	ranScript := false
+	if strings.TrimSpace(scripts.GlobalSource) != "" {
+		var err error
+		cfg, err = runMihomoScript(ScriptScopeGlobal, prof.ID, prof.Name, scripts.GlobalSource, cfg, scripts.TimeoutMs, scripts.OnLog)
+		if err != nil {
+			return nil, err
+		}
+		ranScript = true
+	}
+	if strings.TrimSpace(scripts.ProfileSource) != "" {
+		var err error
+		cfg, err = runMihomoScript(ScriptScopeProfile, prof.ID, prof.Name, scripts.ProfileSource, cfg, scripts.TimeoutMs, scripts.OnLog)
+		if err != nil {
+			return nil, err
+		}
+		ranScript = true
+	}
+	if ranScript {
+		applyMihomoController(cfg, settings)
+		enforceMihomoTUNInvariant(cfg, settings)
+	}
+
 	// 6. Custom routing rules & Tailscale direct bypass rules injection.
 	existing := strSlice(cfg["rules"])
 	var prepended, appended []string
@@ -269,6 +280,71 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 		return nil, err
 	}
 	return out, nil
+}
+
+func applyMihomoController(cfg map[string]any, settings model.AppSettings) {
+	host := settings.ClashAPIHost
+	if host == "" {
+		host = model.DefaultClashAPIHost
+	}
+	port := settings.ClashAPIPort
+	if port <= 0 {
+		port = model.DefaultClashAPIPort
+	}
+	cfg["external-controller"] = fmt.Sprintf("%s:%d", host, port)
+	if settings.ClashAPISecret != "" {
+		cfg["secret"] = settings.ClashAPISecret
+	} else {
+		delete(cfg, "secret")
+	}
+}
+
+// enforceMihomoTUNInvariant preserves script TUN overrides (stack, mtu, dns-hijack, etc.)
+// while keeping tun.enable gated by Livery's privilege-checked TUNEnabled switch.
+func enforceMihomoTUNInvariant(cfg map[string]any, settings model.AppSettings) {
+	if settings.TUNEnabled {
+		tunObj, _ := cfg["tun"].(map[string]any)
+		if tunObj == nil {
+			tunObj = map[string]any{}
+		}
+		tunObj["enable"] = true
+		cfg["tun"] = tunObj
+		dns, _ := cfg["dns"].(map[string]any)
+		if dns == nil {
+			dns = defaultMihomoDNSMap()
+			cfg["dns"] = dns
+		}
+		dns["enable"] = true
+		ensureMihomoTailscaleDNS(dns)
+		return
+	}
+	if tunObj, ok := cfg["tun"].(map[string]any); ok && tunObj != nil {
+		tunObj["enable"] = false
+		cfg["tun"] = tunObj
+	}
+	if dns, ok := cfg["dns"].(map[string]any); ok && boolVal(dns["enable"]) {
+		ensureMihomoTailscaleDNS(dns)
+	}
+}
+
+// EffectiveMihomoMixedPort extracts the active mixed or HTTP proxy port from compiled Mihomo YAML.
+func EffectiveMihomoMixedPort(compiled []byte, fallback int) int {
+	var parsed struct {
+		MixedPort int `yaml:"mixed-port"`
+		Port      int `yaml:"port"`
+	}
+	if err := yaml.Unmarshal(compiled, &parsed); err == nil {
+		if parsed.MixedPort > 0 && parsed.MixedPort <= 65535 {
+			return parsed.MixedPort
+		}
+		if parsed.Port > 0 && parsed.Port <= 65535 {
+			return parsed.Port
+		}
+	}
+	if fallback > 0 && fallback <= 65535 {
+		return fallback
+	}
+	return model.DefaultMixedPort
 }
 
 var privateRouteAddresses = []string{

@@ -123,21 +123,33 @@ func editorModal(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) 
 	if !a.ShowEditorModal || a.EditorState == nil {
 		return
 	}
+	isScript := a.EditorKind == app.EditorGlobalScript || a.EditorKind == app.EditorProfileScript
 	components.ModalShell(c, p, &a.ShowEditorModal, 780, func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, a.EditorTitle).FontSize(s.LG).FontWeight(600).TextColor(p.Foreground).Grow(1)
-			if a.EditorError != "" {
-				components.StatusChip(c, s, a.EditorError, p.DestructiveSurface, p.DestructiveSurfaceFg, p.Destructive)
+			if isScript {
+				ui.Checkbox(c.Key("editor-script-enable"), &a.EditorScriptEnabled, a.Tr("启用脚本", "Enable script")).Disabled(a.SavingEditor)
 			}
 		})
-		ui.Box(c).Height(420).FillWidth().Radius(theme.RadiusXL).Border(1, p.Border).Clip().Children(func() {
-			ed := editor.View(c, a.EditorState).Fill()
+		if a.EditorError != "" {
+			ui.Box(c).FillWidth().Background(p.DestructiveSurface).Radius(theme.RadiusMD).Padding(8, 10).Children(func() {
+				ui.Text(c, a.EditorError).FontSize(s.XS).Font(theme.MonoFont()).TextColor(p.DestructiveSurfaceFg).MaxLines(4)
+			})
+		}
+		ui.Box(c.Key("editor-box")).Height(420).FillWidth().Radius(theme.RadiusXL).Border(1, p.Border).Clip().Children(func() {
+			ed := editor.View(c.Key("editor-view"), a.EditorState).Fill()
 			if a.EditorReadOnly {
 				ed.ReadOnly(true)
 			}
 		})
 		components.ModalActions(c, func() {
-			if components.ActionButton(c, p, s, nil, a.Tr("关闭", "Close")).Clicked() {
+			if isScript {
+				if components.ActionButton(c.Key("editor-import-file"), p, s, icons.Folder, a.Tr("从文件导入", "Import File")).Disabled(a.SavingEditor).Clicked() {
+					go a.ImportScriptFileIntoEditor()
+				}
+				ui.Spacer(c)
+			}
+			if components.ActionButton(c.Key("editor-close"), p, s, nil, a.Tr("关闭", "Close")).Clicked() {
 				a.ShowEditorModal = false
 			}
 			if !a.EditorReadOnly {
@@ -145,11 +157,11 @@ func editorModal(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) 
 				if a.SavingEditor {
 					saveLabel = a.Tr("校验中...", "Validating...")
 				}
-				if components.PrimaryActionButton(c, p, s, icons.Check, saveLabel).Disabled(a.SavingEditor).Clicked() {
+				if components.PrimaryActionButton(c.Key("editor-save"), p, s, icons.Check, saveLabel).Disabled(a.SavingEditor).Clicked() {
 					a.SaveEditorProfileAsync()
 				}
 			}
-		})
+		}).FillWidth()
 	})
 }
 
