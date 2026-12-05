@@ -6,6 +6,9 @@ import "os"
 
 func init() {
 	// Automated sessions attach to a mock controller, even when the host
-	// has real core binaries available for version probes or startup.
-	disableLocalBinaries = os.Getenv("MYGO_AUTOMATION") != ""
+	// has real core binaries or a Core Service installed.
+	if os.Getenv("MYGO_AUTOMATION") != "" {
+		disableLocalBinaries = true
+		disableHostService = true
+	}
 }

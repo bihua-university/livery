@@ -175,11 +175,13 @@ type App struct {
 	ShowDeleteAlert bool
 	DeleteTargetID  string
 
-	// Core installer status
+	// Core installer & service status
 	InstallingCore bool
 	InstallStatus  string
 	CoreStarting   bool
 	CoreRestarting bool
+	ServiceInfo    model.ServiceInfo
+	ServiceBusy    bool
 
 	// GeoIP / GeoSite database status
 	UpdatingGeo bool
@@ -210,6 +212,7 @@ type App struct {
 	bgMu              sync.Mutex
 	coreOpMu          sync.Mutex
 	coreOpBusy        atomic.Bool
+	serviceOpBusy     atomic.Bool
 	sysproxyMu        sync.Mutex
 	shuttingDown      atomic.Bool
 	shutdownOnce      sync.Once
@@ -248,6 +251,7 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 		PrevPage:          PageOverview,
 		SettingsData:      s,
 		CoreInfo:          cm.Info(),
+		ServiceInfo:       cm.InspectService(),
 		Profiles:          pm.Profiles(),
 		ExpandedGroups:    make(map[string]bool),
 		LogAutoScroll:     true,
@@ -793,7 +797,7 @@ func (a *App) RefreshAppMemoryAsync() {
 		appMem := sampleAppMemory()
 		var coreMem int64
 		if info := a.CM.Info(); info.Status == model.CoreRunning {
-			coreMem = sampleCoreProcessMemory(info, a.PM.Settings().ClashAPIPort)
+			coreMem = a.sampleCoreMemory(info, a.PM.Settings().ClashAPIPort)
 		}
 		a.UpdateUI(func() {
 			if a.WindowHidden.Load() || a.Page != PageOverview {
@@ -959,6 +963,7 @@ func (a *App) TryAttachCore(ctx context.Context) bool {
 func (a *App) StartBackground(ctx context.Context) {
 	go a.watchDNSNetwork(ctx)
 	go func() {
+		a.reconcileTUNServiceOnStartup()
 		a.coreOpMu.Lock()
 		attached := a.TryAttachCore(ctx)
 		a.coreOpMu.Unlock()
@@ -1219,7 +1224,7 @@ func (a *App) startStreams() {
 					return
 				}
 				displayMem := mem
-				if osMem := sampleCoreProcessMemory(a.CM.Info(), a.PM.Settings().ClashAPIPort); osMem > 0 {
+				if osMem := a.sampleCoreMemory(a.CM.Info(), a.PM.Settings().ClashAPIPort); osMem > 0 {
 					displayMem = osMem
 				}
 				a.UpdateUI(func() {
@@ -1273,7 +1278,7 @@ func (a *App) startStreams() {
 					var appMem, coreMem int64
 					if withMemory {
 						appMem = sampleAppMemory()
-						coreMem = sampleCoreProcessMemory(a.CM.Info(), a.PM.Settings().ClashAPIPort)
+						coreMem = a.sampleCoreMemory(a.CM.Info(), a.PM.Settings().ClashAPIPort)
 					}
 					a.UpdateUI(func() {
 						if a.WindowHidden.Load() || a.CoreInfo.Status != model.CoreRunning {
@@ -1539,6 +1544,27 @@ func (a *App) startCoreLocked(tryAttach bool) {
 	if a.shuttingDown.Load() {
 		return
 	}
+	if a.CM.Info().Found {
+		settings := a.PM.Settings()
+		dataDir := a.PM.DataDir()
+		geoCtx, geoCancel := context.WithTimeout(context.Background(), 90*time.Second)
+		fetched, geoErr := core.EnsureStartupGeoDatabases(geoCtx, settings, dataDir, func(msg string) {
+			a.LogApp("info", msg)
+		})
+		geoCancel()
+		if geoErr != nil {
+			a.LogApp("warning", "Startup GeoData download failed (continuing start): "+geoErr.Error())
+		}
+		if fetched {
+			files := core.InspectGeoFiles(settings, dataDir)
+			a.UpdateUI(func() {
+				a.GeoFiles = files
+			})
+		}
+		if a.shuttingDown.Load() {
+			return
+		}
+	}
 	a.UpdateUI(func() {
 		a.ReloadRulesFromActiveProfile()
 	})
@@ -1652,21 +1678,6 @@ func (a *App) SetSystemProxy(enable bool) {
 		}
 	})
 	a.WakeProxyGuard()
-}
-
-// SetTUNMode toggles TUN virtual interface and restarts core if running.
-func (a *App) SetTUNMode(enable bool) {
-	if enable && !core.IsElevated() {
-		a.UpdateUI(func() {
-			a.Notify(a.Tr("提示：TUN 模式在多数系统上需要管理员/Root 权限", "Note: TUN mode usually requires Administrator/Root privileges"))
-		})
-	}
-	a.SettingsData.TUNEnabled = enable
-	_ = a.PM.SaveSettings(a.SettingsData)
-	a.RefreshTray()
-	if a.CoreInfo.Status == model.CoreRunning {
-		go a.RestartCore()
-	}
 }
 
 // SetProxyMode updates proxy mode (rule/global/direct) via Clash API & settings.
@@ -2314,16 +2325,6 @@ func (a *App) ApplyGeoDataDir() {
 	if a.CoreInfo.Status == model.CoreRunning {
 		go a.RestartCore()
 	}
-}
-
-// ResetGeoURLs restores the default GeoIP/GeoSite/MMDB/ASN download URLs and persists settings.
-func (a *App) ResetGeoURLs() {
-	a.SettingsData.GeoIPURL = model.DefaultGeoIPURL
-	a.SettingsData.GeoSiteURL = model.DefaultGeoSiteURL
-	a.SettingsData.MMDBURL = model.DefaultMMDBURL
-	a.SettingsData.ASNURL = model.DefaultASNURL
-	_ = a.PM.SaveSettings(a.SettingsData)
-	a.Notify(a.Tr("已恢复默认 Geo 数据库源", "Default Geo database URLs restored"))
 }
 
 // StartGeoUpdate updates GeoIP/GeoSite databases via Mihomo's /configs/geo API or direct download.

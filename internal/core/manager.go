@@ -2,6 +2,7 @@ package core
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,15 +18,18 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 )
 
-// Manager supervises the active proxy core subprocess (mihomo or sing-box).
+// Manager supervises the active proxy core subprocess (mihomo or sing-box) or delegates it to
+// the Windows Core Service when available.
 type Manager struct {
-	mu         sync.Mutex
+	mu          sync.Mutex
 	coreType    model.CoreType
 	binDir      string
 	workDir     string
 	geoDataDir  string
 	customPath  string
+	service     ServiceBackend
 	cmd         *exec.Cmd
+	svcSession  ServiceSession
 	cancel      context.CancelFunc
 	waitDone    chan struct{}
 	guard       *processGuard
@@ -56,6 +60,7 @@ func NewManagerWithConfig(coreType model.CoreType, customPath, geoDataDir, binDi
 		binDir:     binDir,
 		workDir:    workDir,
 		geoDataDir: geo,
+		service:    defaultServiceBackend(),
 		onState:    onState,
 		onLog:      onLog,
 		info: model.CoreInfo{
@@ -66,6 +71,51 @@ func NewManagerWithConfig(coreType model.CoreType, customPath, geoDataDir, binDi
 	}
 	m.RefreshBinaryInfo(customPath)
 	return m
+}
+
+// SetServiceBackend overrides the Core Service backend (nil restores the platform default).
+func (m *Manager) SetServiceBackend(b ServiceBackend) {
+	if b == nil {
+		b = defaultServiceBackend()
+	}
+	m.mu.Lock()
+	m.service = b
+	m.mu.Unlock()
+}
+
+func (m *Manager) serviceBackend() ServiceBackend {
+	m.mu.Lock()
+	b := m.service
+	m.mu.Unlock()
+	if b == nil {
+		return defaultServiceBackend()
+	}
+	return b
+}
+
+// InspectService returns the current availability and version status of the Core Service.
+func (m *Manager) InspectService() model.ServiceInfo {
+	return m.serviceBackend().Inspect()
+}
+
+// InstallService installs or upgrades and starts the Windows Core Service via UAC.
+func (m *Manager) InstallService(ctx context.Context) error {
+	return m.serviceBackend().Install(ctx)
+}
+
+// StartService starts an already-installed Windows Core Service via UAC.
+func (m *Manager) StartService(ctx context.Context) error {
+	return m.serviceBackend().Start(ctx)
+}
+
+// UninstallService stops and removes the Windows Core Service via UAC.
+func (m *Manager) UninstallService(ctx context.Context) error {
+	return m.serviceBackend().Uninstall(ctx)
+}
+
+// CoreServiceMemory queries the Core Service for the running core's private working set bytes.
+func (m *Manager) CoreServiceMemory(ctx context.Context) int64 {
+	return m.serviceBackend().CoreMemory(ctx)
 }
 
 // Info returns a snapshot of the current core status.
@@ -346,6 +396,10 @@ func (m *Manager) Start(configPath string) error {
 		return err
 	}
 
+	if svc := m.serviceBackend(); svc.Inspect().State == model.ServiceRunning {
+		return m.startViaService(startCtx, svc, ct, coreName, info, configPath)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	var cmd *exec.Cmd
 	if ct == model.CoreSingBox {
@@ -379,6 +433,7 @@ func (m *Manager) Start(configPath string) error {
 		return errors.New("core manager is shutting down")
 	}
 	m.info.Status = model.CoreStarting
+	m.info.ManagedByService = false
 	m.info.LastError = ""
 	m.info.RuntimePath = configPath
 	m.stopping = false
@@ -405,11 +460,13 @@ func (m *Manager) Start(configPath string) error {
 		return errors.New("core manager is shutting down")
 	}
 	m.cmd = cmd
+	m.svcSession = nil
 	m.cancel = cancel
 	m.waitDone = waitDone
 	m.guard = guard
 	m.info.Status = model.CoreRunning
 	m.info.External = false
+	m.info.ManagedByService = false
 	m.info.PID = cmd.Process.Pid
 	m.info.StartedAt = time.Now()
 	m.info.LastError = ""
@@ -473,6 +530,123 @@ func (m *Manager) Start(configPath string) error {
 	return nil
 }
 
+func (m *Manager) startViaService(
+	startCtx context.Context,
+	svc ServiceBackend,
+	ct model.CoreType,
+	coreName string,
+	info model.CoreInfo,
+	configPath string,
+) error {
+	workDir := m.mihomoWorkDir()
+	if ct == model.CoreSingBox {
+		workDir = m.singBoxWorkDir()
+	}
+	_ = os.MkdirAll(workDir, 0o755)
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return errors.New("core manager is shutting down")
+	}
+	m.info.Status = model.CoreStarting
+	m.info.ManagedByService = true
+	m.info.External = false
+	m.info.LastError = ""
+	m.info.RuntimePath = configPath
+	m.stopping = false
+	m.lastErrLine = ""
+	m.mu.Unlock()
+	m.emitState(m.Info())
+
+	sess, err := svc.StartCore(startCtx, ServiceStartRequest{
+		CoreType:   ct,
+		BinaryPath: info.BinaryPath,
+		ConfigPath: configPath,
+		WorkDir:    workDir,
+	}, func(stream, line string) {
+		defaultLevel := "info"
+		if stream == "stderr" {
+			defaultLevel = "warning"
+		}
+		m.handleLogLine(line, defaultLevel)
+	})
+	if err != nil {
+		if m.isClosed() {
+			return errors.New("core manager is shutting down")
+		}
+		m.emitLog("error", fmt.Sprintf("Failed to start %s via Core Service: %v", coreName, err))
+		m.setError(err.Error())
+		return err
+	}
+
+	waitDone := make(chan struct{})
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = sess.Stop()
+		return errors.New("core manager is shutting down")
+	}
+	m.cmd = nil
+	m.svcSession = sess
+	m.cancel = nil
+	m.waitDone = waitDone
+	m.guard = nil
+	m.info.Status = model.CoreRunning
+	m.info.External = false
+	m.info.ManagedByService = true
+	m.info.PID = sess.PID()
+	m.info.StartedAt = time.Now()
+	m.info.LastError = ""
+	snap := m.info
+	m.mu.Unlock()
+
+	m.emitLog("info", fmt.Sprintf("%s %s started via Core Service (PID %d)", coreName, info.Version, sess.PID()))
+	m.emitState(snap)
+
+	go func(s ServiceSession, name string, wd chan struct{}) {
+		defer close(wd)
+		exit := s.Wait()
+		m.mu.Lock()
+		if m.svcSession != s {
+			m.mu.Unlock()
+			return
+		}
+		wasStopping := m.stopping || m.closed
+		errDetail := m.lastErrLine
+		m.svcSession = nil
+		m.waitDone = nil
+		m.info.PID = 0
+		m.info.ManagedByService = false
+		var logLevel, logMsg string
+		if wasStopping || exit.Stopped || (exit.HasCode && exit.Code == 0) {
+			m.info.Status = model.CoreStopped
+			logLevel = "info"
+			logMsg = name + " stopped"
+		} else {
+			m.info.Status = model.CoreError
+			detail := cmp.Or(exit.LastError, errDetail)
+			if detail == "" {
+				if exit.HasCode {
+					detail = fmt.Sprintf("exit status %d", exit.Code)
+				} else {
+					detail = "core service session closed unexpectedly"
+				}
+			}
+			m.info.LastError = detail
+			logLevel = "error"
+			logMsg = name + " exited unexpectedly: " + detail
+		}
+		snap := m.info
+		m.mu.Unlock()
+
+		m.emitLog(logLevel, logMsg)
+		m.emitState(snap)
+	}(sess, coreName, waitDone)
+
+	return nil
+}
+
 func (m *Manager) isClosed() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -482,12 +656,13 @@ func (m *Manager) isClosed() bool {
 // AttachExternal marks the core as running by connecting to an already-active external Clash API instance.
 func (m *Manager) AttachExternal(version, endpoint string) {
 	m.mu.Lock()
-	if m.cmd != nil || m.closed {
+	if m.cmd != nil || m.svcSession != nil || m.closed {
 		m.mu.Unlock()
 		return
 	}
 	m.info.Status = model.CoreRunning
 	m.info.External = true
+	m.info.ManagedByService = false
 	m.info.PID = 0
 	m.info.StartedAt = time.Now()
 	m.info.LastError = ""
@@ -534,14 +709,45 @@ func (m *Manager) Close() {
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	cmd := m.cmd
+	sess := m.svcSession
 	cancel := m.cancel
 	waitDone := m.waitDone
 	guard := m.guard
 	coreName := model.CoreDisplayName(m.coreType)
+	if sess != nil {
+		m.stopping = true
+		m.mu.Unlock()
+
+		_ = sess.Stop()
+		if waitDone != nil {
+			select {
+			case <-waitDone:
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
+
+		m.mu.Lock()
+		if m.svcSession == sess {
+			m.svcSession = nil
+			m.waitDone = nil
+			m.info.PID = 0
+			m.info.ManagedByService = false
+			m.info.Status = model.CoreStopped
+			snap := m.info
+			m.mu.Unlock()
+			m.emitLog("info", coreName+" stopped")
+			m.emitState(snap)
+			return
+		}
+		m.mu.Unlock()
+		return
+	}
 	if cmd == nil {
 		wasExternal := m.info.External
 		m.info.Status = model.CoreStopped
 		m.info.External = false
+		m.info.ManagedByService = false
 		m.info.PID = 0
 		snap := m.info
 		m.mu.Unlock()
@@ -598,6 +804,7 @@ func (m *Manager) setError(msg string) {
 	m.mu.Lock()
 	m.info.Status = model.CoreError
 	m.info.External = false
+	m.info.ManagedByService = false
 	m.info.LastError = msg
 	m.info.PID = 0
 	snap := m.info
@@ -616,27 +823,31 @@ func (m *Manager) pipeLogs(r io.Reader, defaultLevel string) {
 	buf := make([]byte, 0, 32*1024)
 	scanner.Buffer(buf, 512*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(stripANSI(scanner.Text()))
-		if line == "" {
-			continue
-		}
-		level := defaultLevel
-		lower := strings.ToLower(line)
-		switch {
-		case strings.Contains(lower, "error") || strings.Contains(lower, "fatal"):
-			level = "error"
-		case strings.Contains(lower, "warn"):
-			level = "warning"
-		case strings.Contains(lower, "debug"):
-			level = "debug"
-		case strings.Contains(lower, "info"):
-			level = "info"
-		}
-		if level == "error" {
-			m.mu.Lock()
-			m.lastErrLine = line
-			m.mu.Unlock()
-		}
-		m.emitLog(level, line)
+		m.handleLogLine(scanner.Text(), defaultLevel)
 	}
+}
+
+func (m *Manager) handleLogLine(raw, defaultLevel string) {
+	line := strings.TrimSpace(stripANSI(raw))
+	if line == "" {
+		return
+	}
+	level := defaultLevel
+	lower := strings.ToLower(line)
+	switch {
+	case strings.Contains(lower, "error") || strings.Contains(lower, "fatal"):
+		level = "error"
+	case strings.Contains(lower, "warn"):
+		level = "warning"
+	case strings.Contains(lower, "debug"):
+		level = "debug"
+	case strings.Contains(lower, "info"):
+		level = "info"
+	}
+	if level == "error" {
+		m.mu.Lock()
+		m.lastErrLine = line
+		m.mu.Unlock()
+	}
+	m.emitLog(level, line)
 }
