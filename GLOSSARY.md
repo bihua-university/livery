@@ -1,0 +1,29 @@
+# Livery
+
+A cross-platform desktop proxy client that manages proxy profiles, proxy core lifecycles, and OS traffic interception.
+
+## Language
+
+**TUN Mode**:
+An operating mode in which the proxy core intercepts Layer 3 operating system traffic.
+_Avoid_: Virtual NIC (when referring to the mode toggle)
+
+**TUN Interface**:
+The OS virtual network interface created dynamically by the proxy core while TUN Mode is active.
+_Avoid_: Installing a TUN driver / adapter
+
+**Elevated Privileges**:
+Administrator (Windows) or root / `CAP_NET_ADMIN` (Unix) permissions required to create a TUN Interface and modify system routing tables.
+_Avoid_: High-privilege mode
+
+**Core Service**:
+A standalone, background privileged Windows service responsible for starting, stopping, and cleaning up the proxy core during an active Livery session.
+_Avoid_: Helper, daemon
+
+**Service Mode**:
+The execution mode in which Livery delegates proxy core management to the installed Core Service, avoiding repeated UAC prompts for TUN Mode and launches.
+_Avoid_: Admin relaunch mode
+
+**Direct Subprocess Mode**:
+The default execution mode in which Livery spawns and supervises the proxy core as a direct child process, used automatically whenever the Core Service is not installed.
+_Avoid_: Direct launch mode
