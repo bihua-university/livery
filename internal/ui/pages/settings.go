@@ -3,7 +3,6 @@ package pages
 import (
 	"fmt"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -365,15 +364,12 @@ func settingsNetworkSection(c *ui.Context, a *app.App, p theme.Palette, s theme.
 
 			components.SettingDivider(c, p)
 
-			components.SettingSubheader(c, p, s, a.Tr("TUN 虚拟网卡", "TUN Virtual Interface"), func() {
-				if runtime.GOOS == "windows" && !a.CoreInfo.IsElevated {
-					if components.ActionButton(c, p, s, icons.Shield, a.Tr("以管理员运行", "Elevate (Admin)")).Clicked() {
-						if err := core.RelaunchElevated(); err != nil {
-							a.Notify(err.Error())
-						}
-					}
-				}
-			})
+			components.SettingSubheader(c, p, s, a.Tr("TUN 虚拟网卡", "TUN Virtual Interface"), nil)
+
+			if a.ServiceInfo.State != model.ServiceUnsupported {
+				settingsCoreServiceRow(c, a, p, s)
+				components.SettingDivider(c, p)
+			}
 
 			components.SettingBlock(c, p, s, "", "", nil, func() {
 				ui.Grid(c).Columns(3).Gap(10).Children(func() {
@@ -409,6 +405,88 @@ func settingsNetworkSection(c *ui.Context, a *app.App, p theme.Palette, s theme.
 					}
 				})
 			})
+		},
+	)
+}
+
+func settingsCoreServiceRow(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
+	svc := a.ServiceInfo
+
+	var desc string
+	var chipText string
+	var chipBg, chipFg, chipDot ui.Color
+	switch svc.State {
+	case model.ServiceRunning:
+		if svc.UpdateAvailable {
+			desc = fmt.Sprintf(
+				a.Tr("服务运行中 (v%s)，随包新版本 v%s 可用；常规使用无需立即更新", "Service running (v%s); bundled update v%s available"),
+				svc.Version, svc.BundledVersion,
+			)
+			chipText = a.Tr("可更新", "Update")
+			chipBg, chipFg, chipDot = p.ProgressSurface, p.ProgressSurfaceForeground, p.IconBlue
+		} else {
+			verSuffix := ""
+			if svc.Version != "" {
+				verSuffix = " (v" + svc.Version + ")"
+			}
+			desc = a.Tr("后台托管代理核心，切换 TUN 模式与冷启动无需重复 UAC 授权", "Manages the proxy core in the background so TUN mode needs no repeated UAC prompts") + verSuffix
+			chipText = a.Tr("运行中", "Running")
+			chipBg, chipFg, chipDot = p.SuccessSurface, p.SuccessSurfaceForeground, p.Success
+		}
+	case model.ServiceStopped:
+		desc = a.Tr("提权服务已安装但未运行，启动后可免 UAC 使用 TUN 模式", "Core Service is installed but stopped; start it to use TUN mode without UAC")
+		chipText = a.Tr("已停止", "Stopped")
+		chipBg, chipFg, chipDot = p.WarningSurface, p.WarningSurfaceForeground, p.Warning
+	case model.ServiceOutdated:
+		desc = a.Tr("提权服务协议版本已过旧，请更新服务后继续使用 TUN 模式", "Installed Core Service protocol is outdated; update it to continue using TUN mode")
+		chipText = a.Tr("需更新", "Outdated")
+		chipBg, chipFg, chipDot = p.WarningSurface, p.WarningSurfaceForeground, p.Warning
+	default:
+		desc = a.Tr("安装独立后台提权服务后，开启 TUN 模式与日常启动无需每次弹出 UAC", "Install the background Core Service to run TUN mode without repeated UAC prompts")
+		chipText = a.Tr("未安装", "Not Installed")
+		chipBg, chipFg, chipDot = p.Tag, p.ForegroundSubtle, p.ForegroundSubtlest
+	}
+
+	components.SettingItem(c, p, s,
+		a.Tr("提权服务", "Core Service"),
+		desc,
+		func() {
+			components.StatusChip(c, s, chipText, chipBg, chipFg, chipDot)
+		},
+		func() {
+			switch svc.State {
+			case model.ServiceRunning:
+				if svc.UpdateAvailable {
+					if components.PrimaryActionButton(c.Key("svc-update"), p, s, icons.Refresh, a.Tr("更新服务", "Update Service")).Disabled(a.ServiceBusy).Clicked() {
+						a.InstallCoreService()
+					}
+				} else {
+					if components.ActionButton(c.Key("svc-reinstall"), p, s, icons.Refresh, a.Tr("重装服务", "Reinstall")).Disabled(a.ServiceBusy).Clicked() {
+						a.InstallCoreService()
+					}
+				}
+				if components.ActionButton(c.Key("svc-uninstall"), p, s, icons.Trash, a.Tr("卸载服务", "Uninstall")).Disabled(a.ServiceBusy).Clicked() {
+					a.UninstallCoreService()
+				}
+			case model.ServiceStopped:
+				if components.PrimaryActionButton(c.Key("svc-start"), p, s, icons.Play, a.Tr("启动服务", "Start Service")).Disabled(a.ServiceBusy).Clicked() {
+					a.StartCoreService()
+				}
+				if components.ActionButton(c.Key("svc-uninstall"), p, s, icons.Trash, a.Tr("卸载服务", "Uninstall")).Disabled(a.ServiceBusy).Clicked() {
+					a.UninstallCoreService()
+				}
+			case model.ServiceOutdated:
+				if components.PrimaryActionButton(c.Key("svc-update"), p, s, icons.Refresh, a.Tr("更新服务", "Update Service")).Disabled(a.ServiceBusy).Clicked() {
+					a.InstallCoreService()
+				}
+				if components.ActionButton(c.Key("svc-uninstall"), p, s, icons.Trash, a.Tr("卸载服务", "Uninstall")).Disabled(a.ServiceBusy).Clicked() {
+					a.UninstallCoreService()
+				}
+			default:
+				if components.PrimaryActionButton(c.Key("svc-install"), p, s, icons.Shield, a.Tr("安装服务", "Install Service")).Disabled(a.ServiceBusy).Clicked() {
+					a.InstallCoreService()
+				}
+			}
 		},
 	)
 }
@@ -509,6 +587,23 @@ func settingsGeoSection(c *ui.Context, a *app.App, p theme.Palette, s theme.Type
 				},
 			)
 
+			components.SettingDivider(c, p)
+
+			components.SettingItem(c, p, s,
+				a.Tr("数据库下载源", "Database Download Source"),
+				a.Tr("优先通过 cdn.jsdmirror.com 下载，失败自动回退 GitHub", "Prefer cdn.jsdmirror.com and fall back to GitHub automatically"),
+				nil,
+				func() {
+					components.SegmentedValue(c.Key("set-geo-source"), p, s, model.NormalizeGeoSource(a.SettingsData.GeoSource), []components.SegmentOption[model.GeoSource]{
+						{Value: model.GeoSourceCN, Label: a.Tr("国内镜像", "CN Mirror")},
+						{Value: model.GeoSourceGitHub, Label: a.Tr("GitHub 直连", "GitHub")},
+					}, func(src model.GeoSource) {
+						a.SettingsData.GeoSource = src
+						a.ApplySettings(true)
+					})
+				},
+			)
+
 			if coreType == model.CoreMihomo {
 				components.SettingDivider(c, p)
 
@@ -524,38 +619,6 @@ func settingsGeoSection(c *ui.Context, a *app.App, p theme.Palette, s theme.Type
 							a.Tr("自动更新 Geo 数据库 (24h)", "Auto-update Geo databases (24h)"),
 							a.Tr("每 24 小时后台自动刷新规则库", "Auto-refresh Geo databases every 24h"),
 							&a.SettingsData.GeoAutoUpdate).Changed() {
-							a.ApplySettings(true)
-						}
-					})
-				})
-
-				components.SettingDivider(c, p)
-
-				components.SettingSubheader(c, p, s, a.Tr("自定义数据库下载源", "Custom Database Sources"), func() {
-					if components.ActionButton(c, p, s, nil, a.Tr("恢复默认源", "Reset URLs")).Clicked() {
-						a.ResetGeoURLs()
-					}
-					if components.ActionButton(c, p, s, icons.Check, a.Tr("应用 Geo 设置", "Apply Geo Settings")).Clicked() {
-						a.SettingsData.GeoDataDir = strings.TrimSpace(a.SettingsData.GeoDataDir)
-						a.CM.SetGeoDataDir(a.SettingsData.GeoDataDir)
-						a.RefreshGeoStatus()
-						a.ApplySettings(true)
-						a.Notify(a.Tr("Geo 设置已保存", "Geo settings saved"))
-					}
-				})
-
-				components.SettingBlock(c, p, s, "", "", nil, func() {
-					ui.Grid(c).Columns(2).Gap(10).Children(func() {
-						if components.LabeledInput(c, p, s, "set-geo-ip-url", "GeoIP URL (geoip.dat)", model.DefaultGeoIPURL, &a.SettingsData.GeoIPURL).Submitted() {
-							a.ApplySettings(true)
-						}
-						if components.LabeledInput(c, p, s, "set-geo-site-url", "GeoSite URL (geosite.dat)", model.DefaultGeoSiteURL, &a.SettingsData.GeoSiteURL).Submitted() {
-							a.ApplySettings(true)
-						}
-						if components.LabeledInput(c, p, s, "set-geo-mmdb-url", "MMDB URL (geoip.metadb)", model.DefaultMMDBURL, &a.SettingsData.MMDBURL).Submitted() {
-							a.ApplySettings(true)
-						}
-						if components.LabeledInput(c, p, s, "set-geo-asn-url", "ASN URL (GeoLite2-ASN.mmdb)", model.DefaultASNURL, &a.SettingsData.ASNURL).Submitted() {
 							a.ApplySettings(true)
 						}
 					})

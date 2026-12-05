@@ -2,13 +2,13 @@ package pages
 
 import (
 	"fmt"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 
 	"github.com/bihua-university/livery/internal/app"
-	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/icons"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/theme"
@@ -76,18 +76,11 @@ func overviewAlerts(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScal
 		)
 	}
 
-	if !a.CoreInfo.IsElevated && a.SettingsData.TUNEnabled {
+	if runtime.GOOS != "windows" && !a.CoreInfo.IsElevated && a.SettingsData.TUNEnabled {
 		components.AlertBanner(c, p, s,
-			a.Tr("TUN 虚拟网卡需要更高权限", "TUN mode requires elevated privileges"),
-			a.Tr("请以管理员身份重启应用以正常创建虚拟网卡。", "Relaunch as Administrator to create the TUN interface."),
-			p.WarningSurface, p.Warning.Alpha(0.35), p.WarningSurfaceForeground, false,
-			func() {
-				if components.ActionButton(c, p, s, icons.Shield, a.Tr("以管理员身份重启", "Relaunch as Admin")).Clicked() {
-					if err := core.RelaunchElevated(); err != nil {
-						a.Notify(err.Error())
-					}
-				}
-			},
+			a.Tr("TUN 模式需要更高权限", "TUN mode requires elevated privileges"),
+			a.Tr("请使用 Root 权限运行，或为代理核心授予 CAP_NET_ADMIN 能力以创建 TUN 虚拟网卡。", "Run with root privileges or grant CAP_NET_ADMIN to the core binary to create the TUN interface."),
+			p.WarningSurface, p.Warning.Alpha(0.35), p.WarningSurfaceForeground, false, nil,
 		)
 	}
 }
@@ -206,20 +199,24 @@ func overviewQuickControlsRow(c *ui.Context, a *app.App, p theme.Palette, s them
 		components.Card(c, p, func() {
 			tunOn := a.SettingsData.TUNEnabled
 			sub := a.Tr("已关闭", "Disabled")
-			if tunOn {
+			if a.ServiceBusy {
+				sub = a.Tr("正在配置提权服务...", "Configuring Core Service...")
+			} else if tunOn {
 				sub = fmt.Sprintf("%s (%s)", a.SettingsData.TUNInterfaceName, a.SettingsData.TUNStack)
 			}
 			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 				ui.Column(c).Grow(1).Gap(2).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, a.Tr("虚拟网卡", "TUN Mode")).FontSize(s.Base).FontWeight(600).TextColor(p.Foreground).SingleLine()
-						if a.CoreInfo.IsElevated {
-							components.TagChip(c, p, s, a.Tr("已提权", "Admin"))
+						ui.Text(c, a.Tr("TUN 模式", "TUN Mode")).FontSize(s.Base).FontWeight(600).TextColor(p.Foreground).SingleLine()
+						if a.ServiceInfo.State == model.ServiceRunning {
+							components.TagChip(c, p, s, a.Tr("服务", "Service"))
+						} else if a.CoreInfo.IsElevated {
+							components.TagChip(c, p, s, a.Tr("管理员", "Admin"))
 						}
 					})
 					ui.Text(c, sub).FontSize(s.XS).Font(theme.MonoFont()).TextColor(p.ForegroundSubtle).SingleLine()
 				})
-				if components.Toggle(c.Key("ov-tun"), p, &tunOn).Label(a.Tr("虚拟网卡", "TUN Mode")).Changed() {
+				if components.Toggle(c.Key("ov-tun"), p, &tunOn).Label(a.Tr("TUN 模式", "TUN Mode")).Disabled(a.ServiceBusy).Changed() {
 					a.SetTUNMode(tunOn)
 				}
 			})
@@ -601,4 +598,3 @@ func fillChartAreaStrips(painter *ui.Painter, r ui.Rect, pts [][2]float32, col u
 		painter.FillGradient(ui.Rect{X: x0, Y: top, W: w, H: h}, grad, 0)
 	}
 }
-

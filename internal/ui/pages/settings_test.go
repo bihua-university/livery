@@ -185,3 +185,74 @@ func TestSettingsSegmentedControls(t *testing.T) {
 		t.Fatalf("expected CloseQuit after click, got %q", a.SettingsData.CloseAction)
 	}
 }
+
+func TestSettingsCoreServiceControlsRenderByState(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+
+	a.ServiceInfo = model.ServiceInfo{State: model.ServiceNotInstalled, BundledFound: true}
+	tester := ui.NewTester(func(c *ui.Context) {
+		p := theme.Light()
+		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
+		Settings(c, a, p, theme.Scale(14))
+	}, 960, 900)
+	if !tester.HasText("提权服务") || !tester.HasText("安装服务") {
+		t.Fatalf("expected Core Service install button, texts: %v", tester.Texts())
+	}
+
+	a.ServiceInfo = model.ServiceInfo{
+		State:           model.ServiceRunning,
+		Version:         "0.1.3",
+		BundledFound:    true,
+		BundledVersion:  "0.1.4",
+		UpdateAvailable: true,
+	}
+	tester2 := ui.NewTester(func(c *ui.Context) {
+		p := theme.Light()
+		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
+		Settings(c, a, p, theme.Scale(14))
+	}, 960, 900)
+	if !tester2.HasText("可更新") || !tester2.HasText("更新服务") || !tester2.HasText("卸载服务") {
+		t.Fatalf("expected Core Service update & uninstall buttons, texts: %v", tester2.Texts())
+	}
+}
+
+func TestSettingsGeoSourceSelection(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+
+	if a.SettingsData.GeoSource != model.GeoSourceCN {
+		t.Fatalf("expected default GeoSource cn, got %q", a.SettingsData.GeoSource)
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		p := theme.Light()
+		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
+		Settings(c, a, p, theme.Scale(14))
+	}, 960, 900)
+	tester.Scroll(480, 450, 0, 750)
+	if !tester.HasText("数据库下载源") {
+		t.Fatalf("expected 数据库下载源 setting row, texts: %v", tester.Texts())
+	}
+	if tester.HasText("自定义数据库下载源") {
+		t.Fatalf("custom Geo URL section should be removed, texts: %v", tester.Texts())
+	}
+	if err := tester.Click("GitHub 直连"); err != nil {
+		t.Fatalf("Click(GitHub 直连): %v", err)
+	}
+	if a.SettingsData.GeoSource != model.GeoSourceGitHub {
+		t.Fatalf("expected GeoSource github after click, got %q", a.SettingsData.GeoSource)
+	}
+}

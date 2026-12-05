@@ -7,6 +7,7 @@ import (
 
 	"github.com/bihua-university/livery/internal/app"
 	"github.com/bihua-university/livery/internal/core"
+	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
 	"github.com/bihua-university/livery/internal/theme"
 )
@@ -76,5 +77,30 @@ func TestRulesAndLogsLoadingStateRender(t *testing.T) {
 	}, 960, 700)
 	if !logsTester.HasText("正在加载运行日志...") {
 		t.Fatal("expected Logs page to show loading state while initial async load is in flight")
+	}
+}
+
+func TestOverviewTUNCardUsesCanonicalCopyAndServiceChip(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+	a.ServiceInfo = model.ServiceInfo{State: model.ServiceRunning, Version: "0.1.4"}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		p := theme.Light()
+		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
+		Overview(c, a, p, theme.Scale(14))
+	}, 1120, 740)
+
+	if !tester.HasText("TUN 模式") || !tester.HasText("服务") {
+		t.Fatalf("expected TUN 模式 card with 服务 chip, texts: %v", tester.Texts())
+	}
+	if tester.HasText("以管理员身份重启") {
+		t.Fatalf("old elevated relaunch banner should not appear, texts: %v", tester.Texts())
 	}
 }

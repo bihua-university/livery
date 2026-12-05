@@ -3,7 +3,6 @@
 package core
 
 import (
-	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -16,7 +15,6 @@ const (
 	createNoWindow                    = 0x08000000
 	tokenQuery                        = 0x0008
 	tokenElevation                    = 20
-	swShowNormal                      = 1
 	jobObjectExtendedLimitInfoClass = 9
 	jobObjectLimitKillOnJobClose    = 0x00002000
 	processSetQuota                   = 0x0100
@@ -25,7 +23,6 @@ const (
 
 var (
 	shell32                  = syscall.NewLazyDLL("shell32.dll")
-	shellExecuteW            = shell32.NewProc("ShellExecuteW")
 	advapi32                 = syscall.NewLazyDLL("advapi32.dll")
 	openProcessToken         = advapi32.NewProc("OpenProcessToken")
 	getTokenInformation      = advapi32.NewProc("GetTokenInformation")
@@ -179,21 +176,6 @@ func IsElevated() bool {
 		uintptr(unsafe.Pointer(&retLen)),
 	)
 	return r != 0 && elevation != 0
-}
-
-// RelaunchElevated prompts Windows UAC to restart the current executable as Administrator.
-func RelaunchElevated() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	verb, _ := syscall.UTF16PtrFromString("runas")
-	file, _ := syscall.UTF16PtrFromString(exe)
-	r, _, callErr := shellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, swShowNormal)
-	if r <= 32 {
-		return callErr
-	}
-	return nil
 }
 
 func binaryNames(coreType model.CoreType) []string {

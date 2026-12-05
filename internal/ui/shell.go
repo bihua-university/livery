@@ -41,6 +41,9 @@ func View(c *ui.Context, a *app.App) {
 			if a.Page == app.PageOverview || a.Page == app.PageProxies || a.Page == app.PageMap || a.Page == app.PageConnections {
 				a.RequestSnapshotSync()
 			}
+			if a.Page == app.PageSettings {
+				a.RefreshServiceInfo()
+			}
 		}
 		if a.Page != app.PageLogs {
 			a.ReleaseLogsView()

@@ -3,7 +3,6 @@
 package core
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 
@@ -34,11 +33,6 @@ func terminateProcessForce(cmd *exec.Cmd, _ *processGuard) {
 // IsElevated reports whether the current process runs as root.
 func IsElevated() bool {
 	return os.Geteuid() == 0
-}
-
-// RelaunchElevated is only implemented via UAC on Windows.
-func RelaunchElevated() error {
-	return errors.New("please restart Livery with administrator/root privileges for TUN mode")
 }
 
 func binaryNames(coreType model.CoreType) []string {
