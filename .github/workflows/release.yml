@@ -95,6 +95,31 @@ jobs:
             ${{ steps.go-env.outputs.mod }}
           key: go-${{ matrix.name }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-${{ matrix.name }}-
+      - name: Set up Rust for Windows Core Service
+        if: matrix.name == 'Windows'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+      - name: Cache Cargo for Windows Core Service
+        if: matrix.name == 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            service/windows/target/
+          key: cargo-windows-${{ hashFiles('service/windows/Cargo.toml', 'service/windows/Cargo.lock') }}
+          restore-keys: cargo-windows-
+      - name: Build Windows Core Service binaries
+        if: matrix.name == 'Windows'
+        run: |
+          cargo build --release --manifest-path service/windows/Cargo.toml --target x86_64-pc-windows-msvc
+          cargo build --release --manifest-path service/windows/Cargo.toml --target aarch64-pc-windows-msvc
+          mkdir -p resources/windows-amd64 resources/windows-arm64
+          cp service/windows/target/x86_64-pc-windows-msvc/release/livery-service.exe resources/windows-amd64/livery-service.exe
+          cp service/windows/target/aarch64-pc-windows-msvc/release/livery-service.exe resources/windows-arm64/livery-service.exe
       - name: Build and upload
         env:
           GH_TOKEN: ${{ github.token }}

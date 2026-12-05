@@ -2,6 +2,7 @@
 .mygo/
 build/
 dist/
+service/windows/target/
 *.exe
 *.exe~
 *.dll
