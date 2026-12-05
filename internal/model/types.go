@@ -481,6 +481,7 @@ type ProxyGroup struct {
 	Name    string   `json:"name"`
 	Type    string   `json:"type"` // Selector, URLTest, Fallback, LoadBalance
 	Now     string   `json:"now"`
+	Fixed   string   `json:"fixed,omitempty"`
 	All     []string `json:"all"`
 	Testing bool     `json:"testing"`
 }

@@ -158,7 +158,9 @@ func Proxies(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
 }
 
 func proxyGroupAccordionCard(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, g model.ProxyGroup, nodes []string, expanded bool, q string, groupMatches bool) {
-	isSelector := strings.EqualFold(g.Type, "Selector")
+	isAutoGroup := strings.EqualFold(g.Type, "Fallback") || strings.EqualFold(g.Type, "URLTest")
+	selectable := strings.EqualFold(g.Type, "Selector") ||
+		(model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo && isAutoGroup)
 	gName := g.Name
 
 	card := ui.Column(c.Key("grp-card-"+gName)).
@@ -201,7 +203,9 @@ func proxyGroupAccordionCard(c *ui.Context, a *app.App, p theme.Palette, s theme
 					SingleLine()
 
 				sub := g.Type
-				if g.Now != "" {
+				if g.Fixed != "" {
+					sub = a.Tr("已固定 · ", "Pinned · ") + g.Fixed
+				} else if g.Now != "" {
 					sub = g.Now
 				}
 				ui.Text(c, sub).
@@ -209,6 +213,24 @@ func proxyGroupAccordionCard(c *ui.Context, a *app.App, p theme.Palette, s theme
 					TextColor(p.ForegroundSubtle).
 					SingleLine()
 			})
+
+			if g.Fixed != "" {
+				unfixBtn := ui.ButtonBase(c.Key("grp-unfix-"+gName)).
+					Size(26, 26).
+					Center().
+					Radius(theme.RadiusFull).
+					Background(p.Surface).
+					Label(a.Tr("取消固定 ", "Unpin ") + gName).
+					Tooltip(a.Tr("取消固定，恢复自动", "Unpin and resume auto")).
+					Cursor(ui.CursorPointer)
+				if unfixBtn.Hovered() {
+					unfixBtn.Background(p.Hover)
+				}
+				unfixBtn.OnClick(func() { a.UnfixProxy(gName) })
+				unfixBtn.Children(func() {
+					ui.Icon(c, icons.X).FontSize(13).TextColor(p.ForegroundSubtle)
+				})
+			}
 
 			if expanded {
 				testBtn := ui.ButtonBase(c.Key("grp-test-"+gName)).
@@ -276,7 +298,7 @@ func proxyGroupAccordionCard(c *ui.Context, a *app.App, p theme.Palette, s theme
 							node = model.ProxyNode{Name: nodeName, Type: "Outbound", Delay: -1}
 						}
 						selected := g.Now == nodeName
-						proxyNodeTile(c, a, p, s, gName, node, selected, isSelector)
+						proxyNodeTile(c, a, p, s, gName, node, selected, selectable)
 					}
 				})
 			})

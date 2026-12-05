@@ -1761,19 +1761,25 @@ func (a *App) Shutdown() {
 	})
 }
 
-// SelectProxy selects an outbound node inside a selector group.
+// SelectProxy selects an outbound node inside a selector group, or pins a fixed node on a Mihomo Fallback/URLTest group.
 func (a *App) SelectProxy(group, target string) {
-	previous := ""
+	previous, previousFixed := "", ""
+	isAuto := false
 	closeConnections := false
 	for i := range a.Groups {
 		if a.Groups[i].Name == group {
 			previous = a.Groups[i].Now
-			if previous == target {
+			previousFixed = a.Groups[i].Fixed
+			isAuto = strings.EqualFold(a.Groups[i].Type, "Fallback") || strings.EqualFold(a.Groups[i].Type, "URLTest")
+			if (!isAuto && previous == target) || (isAuto && previousFixed == target) {
 				return
 			}
 			closeConnections = a.SettingsData.CloseConnectionsOnSwitch
 			a.resetQuality()
 			a.Groups[i].Now = target
+			if isAuto {
+				a.Groups[i].Fixed = target
+			}
 			break
 		}
 	}
@@ -1785,6 +1791,9 @@ func (a *App) SelectProxy(group, target string) {
 				for i := range a.Groups {
 					if a.Groups[i].Name == group && a.Groups[i].Now == target {
 						a.Groups[i].Now = previous
+						if isAuto {
+							a.Groups[i].Fixed = previousFixed
+						}
 						break
 					}
 				}
@@ -1799,6 +1808,42 @@ func (a *App) SelectProxy(group, target string) {
 				})
 			}
 		}
+	}()
+}
+
+// UnfixProxy clears a manually pinned node on a Mihomo Fallback/URLTest group so automatic selection resumes.
+func (a *App) UnfixProxy(group string) {
+	previousFixed := ""
+	found := false
+	for i := range a.Groups {
+		if a.Groups[i].Name == group {
+			if a.Groups[i].Fixed == "" {
+				return
+			}
+			previousFixed = a.Groups[i].Fixed
+			a.Groups[i].Fixed = ""
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	client := a.APIClient()
+	go func() {
+		if err := client.UnfixProxy(context.Background(), group); err != nil {
+			a.UpdateUI(func() {
+				for i := range a.Groups {
+					if a.Groups[i].Name == group && a.Groups[i].Fixed == "" {
+						a.Groups[i].Fixed = previousFixed
+						break
+					}
+				}
+				a.Notify(a.Tr("取消固定失败: ", "Unpin failed: ") + err.Error())
+			})
+			return
+		}
+		a.RequestSnapshotSync()
 	}()
 }
 

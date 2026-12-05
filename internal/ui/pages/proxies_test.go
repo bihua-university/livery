@@ -1,6 +1,10 @@
 package pages
 
 import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -171,6 +175,91 @@ func TestProxyGroupHeaderFullHoverAndNoInitialBox(t *testing.T) {
 	}
 	if hoverRight == baseRight {
 		t.Fatalf("expected right side of header to highlight when hovering right side (remained %v)", hoverRight)
+	}
+}
+
+func TestFallbackGroupCanPinAndUnpinNodeInMihomo(t *testing.T) {
+	putCh := make(chan string, 2)
+	delCh := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			var body struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			putCh <- r.URL.Path + "=" + body.Name
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodDelete:
+			delCh <- r.URL.Path
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := pm.Settings()
+	s.CoreType = model.CoreMihomo
+	s.ClashAPIHost = "127.0.0.1"
+	s.ClashAPIPort = srv.Listener.Addr().(*net.TCPAddr).Port
+	if err := pm.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+
+	a := app.New(pm, core.NewManager(dir, dir, nil, nil))
+	t.Cleanup(a.Shutdown)
+	a.CoreInfo.Status = model.CoreRunning
+	a.ExpandedGroups = map[string]bool{"Failover": true}
+	a.Groups = []model.ProxyGroup{
+		{Name: "Failover", Type: "Fallback", Now: "NodeA", All: []string{"NodeA", "NodeB"}},
+	}
+	a.Nodes = map[string]model.ProxyNode{
+		"NodeA": {Name: "NodeA", Type: "Trojan", Delay: 40},
+		"NodeB": {Name: "NodeB", Type: "Trojan", Delay: 65},
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		Proxies(c, a, theme.Light(), theme.Scale(14))
+	}, 960, 700)
+
+	if err := tester.Click("NodeB"); err != nil {
+		t.Fatalf("Click(NodeB): %v", err)
+	}
+	select {
+	case got := <-putCh:
+		if got != "/proxies/Failover=NodeB" {
+			t.Fatalf("PUT = %q, want /proxies/Failover=NodeB", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for PUT /proxies/Failover")
+	}
+	if a.Groups[0].Now != "NodeB" || a.Groups[0].Fixed != "NodeB" {
+		t.Fatalf("expected Failover pinned to NodeB, got %+v", a.Groups[0])
+	}
+	tester.Frame()
+	if !tester.HasText("已固定 · NodeB") {
+		t.Fatalf("expected pinned subtitle, texts: %v", tester.Texts())
+	}
+
+	if err := tester.Click("取消固定 Failover"); err != nil {
+		t.Fatalf("Click(取消固定 Failover): %v", err)
+	}
+	select {
+	case got := <-delCh:
+		if got != "/proxies/Failover" {
+			t.Fatalf("DELETE = %q, want /proxies/Failover", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for DELETE /proxies/Failover")
+	}
+	if a.Groups[0].Fixed != "" {
+		t.Fatalf("expected Fixed cleared after unpin, got %+v", a.Groups[0])
 	}
 }
 

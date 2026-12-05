@@ -294,6 +294,7 @@ type rawProxy struct {
 	Name    string   `json:"name"`
 	Type    string   `json:"type"`
 	Now     string   `json:"now"`
+	Fixed   string   `json:"fixed"`
 	All     []string `json:"all"`
 	UDP     bool     `json:"udp"`
 	Alive   *bool    `json:"alive"`
@@ -342,10 +343,11 @@ func (c *Client) GetProxies(ctx context.Context) ([]model.ProxyGroup, map[string
 		}
 		if len(raw.All) > 0 && !strings.EqualFold(nodeName, "DIRECT") && !strings.EqualFold(nodeName, "REJECT") {
 			groups = append(groups, model.ProxyGroup{
-				Name: nodeName,
-				Type: raw.Type,
-				Now:  raw.Now,
-				All:  slices.DeleteFunc(raw.All, isExitProbe),
+				Name:  nodeName,
+				Type:  raw.Type,
+				Now:   raw.Now,
+				Fixed: raw.Fixed,
+				All:   slices.DeleteFunc(raw.All, isExitProbe),
 			})
 		}
 	}
@@ -391,10 +393,20 @@ func (c *Client) GetProxies(ctx context.Context) ([]model.ProxyGroup, map[string
 	return groups, nodes, probe, nil
 }
 
-// SelectProxy sets the active outbound for a Selector group.
+// SelectProxy sets the active outbound for a Selector group, or pins a fixed node on a Mihomo Fallback/URLTest group.
 func (c *Client) SelectProxy(ctx context.Context, group, target string) error {
 	path := "/proxies/" + url.PathEscape(group)
 	resp, err := c.do(ctx, http.MethodPut, path, map[string]string{"name": target})
+	if err != nil {
+		return err
+	}
+	return decodeJSON(resp, nil)
+}
+
+// UnfixProxy clears a manually pinned node on a Mihomo Fallback/URLTest group so automatic selection resumes.
+func (c *Client) UnfixProxy(ctx context.Context, group string) error {
+	path := "/proxies/" + url.PathEscape(group)
+	resp, err := c.do(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return err
 	}
