@@ -208,16 +208,16 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 	if geox == nil {
 		geox = map[string]any{}
 	}
-	if u := strings.TrimSpace(settings.GeoIPURL); u != "" {
+	if u := model.EffectiveGeoURL(settings.GeoSource, settings.GeoIPURL); u != "" {
 		geox["geoip"] = u
 	}
-	if u := strings.TrimSpace(settings.GeoSiteURL); u != "" {
+	if u := model.EffectiveGeoURL(settings.GeoSource, settings.GeoSiteURL); u != "" {
 		geox["geosite"] = u
 	}
-	if u := strings.TrimSpace(settings.MMDBURL); u != "" {
+	if u := model.EffectiveGeoURL(settings.GeoSource, settings.MMDBURL); u != "" {
 		geox["mmdb"] = u
 	}
-	if u := strings.TrimSpace(settings.ASNURL); u != "" {
+	if u := model.EffectiveGeoURL(settings.GeoSource, settings.ASNURL); u != "" {
 		geox["asn"] = u
 	}
 	if len(geox) > 0 {

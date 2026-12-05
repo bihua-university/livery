@@ -79,7 +79,26 @@ func TestAppSettingsWithDefaults(t *testing.T) {
 		outOfRange.DelayTestTimeoutMs != DefaultDelayTestTimeoutMs ||
 		outOfRange.TUNMTU != DefaultTUNMTU ||
 		outOfRange.UIFontSize != def.UIFontSize ||
-		outOfRange.GeoUpdateIntervalH != def.GeoUpdateIntervalH {
+		outOfRange.GeoUpdateIntervalH != def.GeoUpdateIntervalH ||
+		outOfRange.GeoSource != GeoSourceCN {
 		t.Fatalf("WithDefaults did not reset invalid values: %+v", outOfRange)
+	}
+}
+
+func TestResolveGeoURLsMirrorsAndFallback(t *testing.T) {
+	cn := ResolveGeoURLs(GeoSourceCN, DefaultMMDBURL)
+	if len(cn) != 2 || cn[0] != "https://cdn.jsdmirror.com/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb" || cn[1] != DefaultMMDBURL {
+		t.Fatalf("unexpected CN mirror chain: %+v", cn)
+	}
+
+	direct := ResolveGeoURLs(GeoSourceGitHub, DefaultMMDBURL)
+	if len(direct) != 1 || direct[0] != DefaultMMDBURL {
+		t.Fatalf("unexpected GitHub direct chain: %+v", direct)
+	}
+
+	custom := "https://mirror.example.com/geoip.metadb"
+	gotCustom := ResolveGeoURLs(GeoSourceCN, custom)
+	if len(gotCustom) != 1 || gotCustom[0] != custom {
+		t.Fatalf("custom non-GitHub URL should remain unchanged, got %+v", gotCustom)
 	}
 }

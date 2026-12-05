@@ -466,6 +466,39 @@ func TestCompileMihomoInjectsGeoSettings(t *testing.T) {
 	if geox == nil || geox["geoip"] != settings.GeoIPURL || geox["geosite"] != settings.GeoSiteURL || geox["mmdb"] != settings.MMDBURL || geox["asn"] != settings.ASNURL {
 		t.Fatalf("unexpected geox-url: %+v", geox)
 	}
+
+	// Default GitHub URLs are rewritten to the selected China mirror, while GeoSourceGitHub keeps them direct.
+	cnSettings := model.DefaultSettings()
+	cnSettings.CoreType = model.CoreMihomo
+	cnCompiled, err := CompileForCore([]byte(defaultMihomoStarterConfig), model.Profile{}, cnSettings)
+	if err != nil {
+		t.Fatalf("CompileForCore(CN): %v", err)
+	}
+	var cnParsed map[string]any
+	if err := yaml.Unmarshal(cnCompiled, &cnParsed); err != nil {
+		t.Fatalf("yaml.Unmarshal(CN): %v", err)
+	}
+	cnGeox, _ := cnParsed["geox-url"].(map[string]any)
+	wantCNMMDB := "https://cdn.jsdmirror.com/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb"
+	if cnGeox == nil || cnGeox["mmdb"] != wantCNMMDB {
+		t.Fatalf("expected CN mirror mmdb %q, got %+v", wantCNMMDB, cnGeox)
+	}
+
+	ghSettings := model.DefaultSettings()
+	ghSettings.CoreType = model.CoreMihomo
+	ghSettings.GeoSource = model.GeoSourceGitHub
+	ghCompiled, err := CompileForCore([]byte(defaultMihomoStarterConfig), model.Profile{}, ghSettings)
+	if err != nil {
+		t.Fatalf("CompileForCore(GitHub): %v", err)
+	}
+	var ghParsed map[string]any
+	if err := yaml.Unmarshal(ghCompiled, &ghParsed); err != nil {
+		t.Fatalf("yaml.Unmarshal(GitHub): %v", err)
+	}
+	ghGeox, _ := ghParsed["geox-url"].(map[string]any)
+	if ghGeox == nil || ghGeox["mmdb"] != model.DefaultMMDBURL {
+		t.Fatalf("expected GitHub direct mmdb %q, got %+v", model.DefaultMMDBURL, ghGeox)
+	}
 }
 
 func TestCompileMihomoNoDuplicateTailscaleRulesAndLegacyBypass(t *testing.T) {

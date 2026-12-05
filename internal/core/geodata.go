@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -45,15 +46,16 @@ func EffectiveGeoDataDir(settings model.AppSettings, dataDir string) string {
 
 type geoTarget struct {
 	name string
-	url  string
+	urls []string
 }
 
 func geoTargetsForSettings(settings model.AppSettings) []geoTarget {
 	ct := model.NormalizeCoreType(settings.CoreType)
+	src := model.NormalizeGeoSource(settings.GeoSource)
 	if ct == model.CoreSingBox {
 		return []geoTarget{
-			{name: "geoip.db", url: singGeoIPURL},
-			{name: "geosite.db", url: singGeoSiteURL},
+			{name: "geoip.db", urls: model.ResolveGeoURLs(src, singGeoIPURL)},
+			{name: "geosite.db", urls: model.ResolveGeoURLs(src, singGeoSiteURL)},
 		}
 	}
 
@@ -75,16 +77,36 @@ func geoTargetsForSettings(settings model.AppSettings) []geoTarget {
 		geositeURL = model.DefaultGeoSiteURL
 	}
 	return []geoTarget{
-		{name: mmdbName, url: mmdbURL},
-		{name: "geoip.dat", url: geoipURL},
-		{name: "geosite.dat", url: geositeURL},
+		{name: mmdbName, urls: model.ResolveGeoURLs(src, mmdbURL)},
+		{name: "geoip.dat", urls: model.ResolveGeoURLs(src, geoipURL)},
+		{name: "geosite.dat", urls: model.ResolveGeoURLs(src, geositeURL)},
 		asnTarget(settings),
 	}
 }
 
 // asnTarget is the ASN database, which Mihomo's geodata includes and the exit map reads.
 func asnTarget(settings model.AppSettings) geoTarget {
-	return geoTarget{name: "GeoLite2-ASN.mmdb", url: cmp.Or(strings.TrimSpace(settings.ASNURL), model.DefaultASNURL)}
+	raw := cmp.Or(strings.TrimSpace(settings.ASNURL), model.DefaultASNURL)
+	return geoTarget{
+		name: "GeoLite2-ASN.mmdb",
+		urls: model.ResolveGeoURLs(settings.GeoSource, raw),
+	}
+}
+
+func startupGeoTargetsForSettings(settings model.AppSettings) []geoTarget {
+	if model.NormalizeCoreType(settings.CoreType) != model.CoreMihomo {
+		return nil
+	}
+	all := geoTargetsForSettings(settings)
+	if len(all) == 0 {
+		return nil
+	}
+	// Mihomo always requires the MMDB database on startup, and geoip/geosite .dat when geodata-mode is enabled.
+	out := []geoTarget{all[0]}
+	if settings.GeoDataMode && len(all) >= 3 {
+		out = append(out, all[1], all[2])
+	}
+	return out
 }
 
 // findGeoFile looks for the geodata file name in the effective GeoData directory, then the
@@ -137,12 +159,12 @@ func DownloadGeoDatabases(ctx context.Context, settings model.AppSettings, dataD
 	var errs []string
 	downloaded := 0
 	for i, t := range targets {
-		if t.url == "" {
+		if len(t.urls) == 0 {
 			continue
 		}
 		onProgress(fmt.Sprintf("(%d/%d) Downloading %s...", i+1, len(targets), t.name))
 		dest := filepath.Join(dir, t.name)
-		if err := downloadFileAtomic(ctx, client, t.url, dest); err != nil {
+		if err := downloadFileWithFallback(ctx, client, t.urls, dest); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", t.name, err))
 			continue
 		}
@@ -157,6 +179,48 @@ func DownloadGeoDatabases(ctx context.Context, settings model.AppSettings, dataD
 		return files, fmt.Errorf("partial update (%d/%d): %s", downloaded, len(targets), strings.Join(errs, "; "))
 	}
 	return files, nil
+}
+
+// EnsureStartupGeoDatabases pre-fetches missing GeoIP/GeoSite databases required for core startup
+// using the configured mirror source with automatic GitHub fallback. It performs no network I/O
+// when all required files are already present on disk.
+func EnsureStartupGeoDatabases(ctx context.Context, settings model.AppSettings, dataDir string, onProgress func(string)) (bool, error) {
+	if onProgress == nil {
+		onProgress = func(string) {}
+	}
+	required := startupGeoTargetsForSettings(settings)
+	var missing []geoTarget
+	for _, t := range required {
+		if _, _, ok := findGeoFile(settings, dataDir, t.name); !ok && len(t.urls) > 0 {
+			missing = append(missing, t)
+		}
+	}
+	if len(missing) == 0 {
+		return false, nil
+	}
+
+	dir := EffectiveGeoDataDir(settings, dataDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false, err
+	}
+	client := geoClient(settings, false)
+	defer client.CloseIdleConnections()
+
+	var errs []string
+	downloaded := 0
+	for i, t := range missing {
+		onProgress(fmt.Sprintf("Preparing GeoData (%d/%d): %s", i+1, len(missing), t.name))
+		dest := filepath.Join(dir, t.name)
+		if err := downloadFileWithFallback(ctx, client, t.urls, dest); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", t.name, err))
+			continue
+		}
+		downloaded++
+	}
+	if len(errs) > 0 {
+		return downloaded > 0, errors.New(strings.Join(errs, "; "))
+	}
+	return downloaded > 0, nil
 }
 
 // ASNDatabasePath returns where the ASN database is, "" while it is not there, looking where
@@ -180,7 +244,7 @@ func DownloadASNDatabase(ctx context.Context, settings model.AppSettings, dataDi
 	defer client.CloseIdleConnections()
 	target := asnTarget(settings)
 	path := filepath.Join(dir, target.name)
-	if err := downloadFileAtomic(ctx, client, target.url, path); err != nil {
+	if err := downloadFileWithFallback(ctx, client, target.urls, path); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -188,13 +252,39 @@ func DownloadASNDatabase(ctx context.Context, settings model.AppSettings, dataDi
 
 // geoClient downloads geodata directly, or through the mixed port when useProxy.
 func geoClient(settings model.AppSettings, useProxy bool) *http.Client {
-	tr := &http.Transport{Proxy: nil}
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+	}
 	if useProxy && settings.MixedPort > 0 {
 		if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", settings.MixedPort)); err == nil {
 			tr.Proxy = http.ProxyURL(pu)
 		}
 	}
-	return &http.Client{Transport: tr, Timeout: 120 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 60 * time.Second}
+}
+
+func downloadFileWithFallback(ctx context.Context, client *http.Client, urls []string, destPath string) error {
+	var lastErr error
+	for _, rawURL := range urls {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := downloadFileAtomic(ctx, client, rawURL, destPath)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		return errors.New("no download URL configured")
+	}
+	return lastErr
 }
 
 func downloadFileAtomic(ctx context.Context, client *http.Client, rawURL, destPath string) error {

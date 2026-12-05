@@ -28,6 +28,67 @@ const (
 	LangEN LanguageMode = "en"
 )
 
+// GeoSource selects how GitHub-hosted GeoIP/GeoSite databases are fetched.
+type GeoSource string
+
+const (
+	GeoSourceCN     GeoSource = "cn"     // cdn.jsdmirror.com mirror with GitHub fallback
+	GeoSourceGitHub GeoSource = "github" // GitHub direct
+)
+
+// NormalizeGeoSource maps unknown or empty values to the default China mirror strategy.
+func NormalizeGeoSource(src GeoSource) GeoSource {
+	if GeoSource(strings.ToLower(strings.TrimSpace(string(src)))) == GeoSourceGitHub {
+		return GeoSourceGitHub
+	}
+	return GeoSourceCN
+}
+
+const (
+	metaRulesReleasePrefix = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/"
+	metaRulesLatestPrefix  = "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/"
+)
+
+// ResolveGeoURLs returns ordered candidate download URLs for rawURL under source, falling back
+// to the original GitHub URL when using the cdn.jsdmirror.com mirror.
+func ResolveGeoURLs(source GeoSource, rawURL string) []string {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return nil
+	}
+	if NormalizeGeoSource(source) == GeoSourceGitHub {
+		return []string{raw}
+	}
+	if file, ok := extractMetaRulesFile(raw); ok {
+		return []string{
+			"https://cdn.jsdmirror.com/gh/MetaCubeX/meta-rules-dat@release/" + file,
+			raw,
+		}
+	}
+	return []string{raw}
+}
+
+// EffectiveGeoURL returns the primary URL to emit in core configs (e.g. Mihomo geox-url).
+func EffectiveGeoURL(source GeoSource, rawURL string) string {
+	urls := ResolveGeoURLs(source, rawURL)
+	if len(urls) == 0 {
+		return ""
+	}
+	return urls[0]
+}
+
+func extractMetaRulesFile(raw string) (string, bool) {
+	for _, prefix := range []string{metaRulesReleasePrefix, metaRulesLatestPrefix} {
+		if strings.HasPrefix(raw, prefix) {
+			file := strings.TrimPrefix(raw, prefix)
+			if file != "" && !strings.ContainsAny(file, "/?\\") {
+				return file, true
+			}
+		}
+	}
+	return "", false
+}
+
 // CloseAction controls what happens when the main window is closed.
 type CloseAction string
 
@@ -174,14 +235,15 @@ type AppSettings struct {
 	ActiveProfileID string       `json:"active_profile_id"`
 
 	// GeoIP / GeoSite database settings
-	GeoDataMode        bool   `json:"geodata_mode"`
-	GeoDataDir         string `json:"geo_data_dir"`
-	GeoAutoUpdate      bool   `json:"geo_auto_update"`
-	GeoUpdateIntervalH int    `json:"geo_update_interval_h"`
-	GeoIPURL           string `json:"geoip_url"`
-	GeoSiteURL         string `json:"geosite_url"`
-	MMDBURL            string `json:"mmdb_url"`
-	ASNURL             string `json:"asn_url"`
+	GeoSource          GeoSource `json:"geo_source"`
+	GeoDataMode        bool      `json:"geodata_mode"`
+	GeoDataDir         string    `json:"geo_data_dir"`
+	GeoAutoUpdate      bool      `json:"geo_auto_update"`
+	GeoUpdateIntervalH int       `json:"geo_update_interval_h"`
+	GeoIPURL           string    `json:"geoip_url"`
+	GeoSiteURL         string    `json:"geosite_url"`
+	MMDBURL            string    `json:"mmdb_url"`
+	ASNURL             string    `json:"asn_url"`
 
 	// Custom user routing rules
 	CustomRules []CustomRule `json:"custom_rules"`
@@ -281,6 +343,7 @@ func DefaultSettings() AppSettings {
 		TUNStrictRoute:          true,
 		TUNBypassPrivateRoute:   true,
 		TUNInterfaceName:        DefaultTUNInterfaceName,
+		GeoSource:               GeoSourceCN,
 		GeoDataMode:             false,
 		GeoAutoUpdate:           false,
 		GeoUpdateIntervalH:      24,
@@ -323,6 +386,7 @@ func (s AppSettings) WithDefaults() AppSettings {
 	s.Language = cmp.Or(s.Language, def.Language)
 	s.CloseAction = cmp.Or(s.CloseAction, def.CloseAction)
 	s.ProxyMode = cmp.Or(s.ProxyMode, def.ProxyMode)
+	s.GeoSource = NormalizeGeoSource(s.GeoSource)
 	if s.GeoUpdateIntervalH <= 0 {
 		s.GeoUpdateIntervalH = def.GeoUpdateIntervalH
 	}
@@ -355,19 +419,42 @@ const (
 	CoreError    CoreStatus = "error"
 )
 
+// ServiceState describes the lifecycle state of the Windows Core Service.
+type ServiceState string
+
+const (
+	ServiceUnsupported  ServiceState = "unsupported"
+	ServiceNotInstalled ServiceState = "not_installed"
+	ServiceStopped      ServiceState = "stopped"
+	ServiceRunning      ServiceState = "running"
+	ServiceOutdated     ServiceState = "outdated"
+)
+
+// ServiceInfo reports availability and version details for the Windows Core Service.
+type ServiceInfo struct {
+	State           ServiceState `json:"state"`
+	Version         string       `json:"version"`
+	ProtocolVersion int          `json:"protocol_version"`
+	BundledFound    bool         `json:"bundled_found"`
+	BundledVersion  string       `json:"bundled_version"`
+	UpdateAvailable bool         `json:"update_available"`
+	LastError       string       `json:"last_error"`
+}
+
 // CoreInfo holds runtime status & binary discovery info for the active core.
 type CoreInfo struct {
-	CoreType    CoreType   `json:"core_type"`
-	Status      CoreStatus `json:"status"`
-	Version     string     `json:"version"`
-	BinaryPath  string     `json:"binary_path"`
-	Found       bool       `json:"found"`
-	PID         int        `json:"pid"`
-	External    bool       `json:"external"`
-	StartedAt   time.Time  `json:"started_at"`
-	LastError   string     `json:"last_error"`
-	IsElevated  bool       `json:"is_elevated"`
-	RuntimePath string     `json:"runtime_path"`
+	CoreType         CoreType   `json:"core_type"`
+	Status           CoreStatus `json:"status"`
+	Version          string     `json:"version"`
+	BinaryPath       string     `json:"binary_path"`
+	Found            bool       `json:"found"`
+	PID              int        `json:"pid"`
+	External         bool       `json:"external"`
+	ManagedByService bool       `json:"managed_by_service"`
+	StartedAt        time.Time  `json:"started_at"`
+	LastError        string     `json:"last_error"`
+	IsElevated       bool       `json:"is_elevated"`
+	RuntimePath      string     `json:"runtime_path"`
 }
 
 // ProxyNode represents an individual outbound proxy or group member.

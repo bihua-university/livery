@@ -100,3 +100,60 @@ func TestCustomGeoDataDirAndDefaultCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadFileWithFallbackAndStartupEnsure(t *testing.T) {
+	var hits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.Path)
+		if r.URL.Path == "/mirror-down" {
+			http.Error(w, "mirror unavailable", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte("ok:" + r.URL.Path))
+	}))
+	defer srv.Close()
+
+	// 1. Failing primary mirror falls back to secondary URL.
+	dest := filepath.Join(t.TempDir(), "geoip.metadb")
+	if err := downloadFileWithFallback(context.Background(), srv.Client(), []string{
+		srv.URL + "/mirror-down",
+		srv.URL + "/github-fallback",
+	}, dest); err != nil {
+		t.Fatalf("downloadFileWithFallback: %v", err)
+	}
+	if len(hits) != 2 || hits[0] != "/mirror-down" || hits[1] != "/github-fallback" {
+		t.Fatalf("expected mirror attempt then fallback, got %v", hits)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "ok:/github-fallback" {
+		t.Fatalf("unexpected fallback file contents: %q, %v", data, err)
+	}
+
+	// 2. EnsureStartupGeoDatabases fetches only missing required files and skips when present.
+	hits = nil
+	dataDir := t.TempDir()
+	settings := model.DefaultSettings()
+	settings.CoreType = model.CoreMihomo
+	settings.GeoDataMode = false
+	settings.MMDBURL = srv.URL + "/geoip.metadb"
+	settings.GeoIPURL = srv.URL + "/geoip.dat"
+	settings.GeoSiteURL = srv.URL + "/geosite.dat"
+	settings.ASNURL = srv.URL + "/GeoLite2-ASN.mmdb"
+
+	fetched, err := EnsureStartupGeoDatabases(context.Background(), settings, dataDir, nil)
+	if err != nil || !fetched {
+		t.Fatalf("EnsureStartupGeoDatabases first run = (%v, %v), want (true, nil)", fetched, err)
+	}
+	if len(hits) != 1 || hits[0] != "/geoip.metadb" {
+		t.Fatalf("expected only geoip.metadb downloaded in non-geodata mode, got %v", hits)
+	}
+
+	// Second call finds geoip.metadb on disk and makes zero HTTP calls.
+	hits = nil
+	fetched, err = EnsureStartupGeoDatabases(context.Background(), settings, dataDir, nil)
+	if err != nil || fetched {
+		t.Fatalf("EnsureStartupGeoDatabases second run = (%v, %v), want (false, nil)", fetched, err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("expected zero HTTP requests when file exists, got %v", hits)
+	}
+}
