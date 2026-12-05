@@ -369,17 +369,7 @@ func (a *App) exitLeaf(index map[string]int, name string) string {
 // isDeadEnd reports whether a node sends traffic nowhere a map could show: straight out, or to
 // nothing.
 func (a *App) isDeadEnd(node string) bool {
-	kind := node
-	if n, ok := a.Nodes[node]; ok && n.Type != "" {
-		kind = n.Type
-	}
-	for _, k := range [...]string{kind, node} {
-		switch strings.ToLower(strings.ReplaceAll(k, "-", "")) {
-		case "direct", "reject", "rejectdrop", "pass", "compatible", "block", "dns":
-			return true
-		}
-	}
-	return false
+	return isDeadEndNode(a.Nodes, node)
 }
 
 // ObserveExitTraffic takes a snapshot of the open connections and works out what passed through
@@ -462,6 +452,7 @@ func (a *App) observeExitTrafficIfShown(conns []model.Connection, now time.Time)
 // releaseExitMap drops what the exit map derived from the core and the index it places nodes
 // with, as other views drop theirs when the window hides; where this device is stays known.
 func (a *App) releaseExitMap() {
+	a.stopAutoSelecting()
 	a.exitRoutes, a.exitShapeOK = nil, false
 	a.exitIndex, a.exitByNode = nil, nil
 	a.exitFlows, a.exitFlowNodes = nil, 0
@@ -483,7 +474,7 @@ func (a *App) SetExitMapVisible(page, overview bool) {
 	appears := pageAppears || (overview && !a.overviewMapShown)
 	a.exitMapShown, a.overviewMapShown = page, overview
 	if appears {
-		a.measureExits(false)
+		a.ensureExitRoutes(false)
 	}
 	if pageAppears {
 		a.LocateSelf(false)
@@ -524,9 +515,12 @@ func (a *App) LocateSelf(force bool) {
 	}
 	if a.exitProbeEntry() != nil {
 		if force {
-			a.measureExits(true)
+			a.ensureExitRoutes(true)
 		}
 		return
+	}
+	if force {
+		a.autoSelectExitGroups(true)
 	}
 	tunneled := a.SettingsData.TUNEnabled && a.CoreInfo.Status == model.CoreRunning
 	if force && tunneled {

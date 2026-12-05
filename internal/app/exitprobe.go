@@ -51,6 +51,7 @@ func (m exitMeasure) placed() bool { return m.place.Country != "" }
 // what is on its way.
 type exitMeasureState struct {
 	exitSelect     func(ctx context.Context, node string) error // points the probe group at a node
+	exitGroupAPI   exitGroupController                          // nil uses a.APIClient()
 	exitNet        *asn.DB
 	exitMeasured   map[string]exitMeasure // by node, since the core started
 	exitLocating   map[string]bool        // nodes waiting for, or in, a measurement
@@ -61,6 +62,12 @@ type exitMeasureState struct {
 	// exitMeasureRun counts the core runs measured in: the answers of an earlier one are dropped.
 	exitMeasureRun  uint64
 	exitMeasureStop context.CancelFunc
+
+	exitAutoSelecting bool
+	exitAutoGen       uint64
+	exitAutoGroups    map[string]bool            // groups currently being delay-tested / auto-selected
+	exitAutoTried     map[string]exitAutoAttempt // by group name, since the core started
+	exitAutoStop      context.CancelFunc
 
 	// ASNMissing says exits were measured with no ASN database to name their networks, which
 	// DownloadASNDatabase fetches when the user asks; DownloadingASN while it does.
@@ -98,7 +105,7 @@ func (a *App) exitProbeEntry() *url.URL {
 // its place is due (selfDue). force measures this device and every exit now. Nothing is
 // measured while no map shows.
 func (a *App) measureExits(force bool) {
-	if a.exitProbing || !a.exitProbeReady || (!a.exitMapShown && !a.overviewMapShown) {
+	if a.exitProbing || a.exitAutoSelecting || !a.exitProbeReady || (!a.exitMapShown && !a.overviewMapShown) {
 		return
 	}
 	now := time.Now()
@@ -171,7 +178,7 @@ func (a *App) measureExits(force bool) {
 				a.ASNMissing = asnMissing
 			}
 			a.stopMeasuring()
-			a.measureExits(false) // exits that appeared meanwhile
+			a.ensureExitRoutes(false) // exits that appeared meanwhile
 		})
 	}()
 }
@@ -253,8 +260,10 @@ func (a *App) stopMeasuring() {
 // for /proxies to say again.
 func (a *App) forgetExitMeasures() {
 	a.stopMeasuring()
+	a.stopAutoSelecting()
 	a.exitMeasureRun++
 	a.exitMeasured = nil
+	a.exitAutoTried = nil
 	a.exitProbeReady = false
 }
 
@@ -265,8 +274,8 @@ func (a *App) notifySelfUnlocated(err error) {
 	}
 }
 
-// Locating reports whether this device or an exit is being located.
-func (a *App) Locating() bool { return a.SelfLocating || a.exitProbing }
+// Locating reports whether this device or an exit is being located or auto-selected.
+func (a *App) Locating() bool { return a.SelfLocating || a.exitProbing || a.exitAutoSelecting }
 
 // DownloadASNDatabase downloads the ASN database, when the user asks: Livery fetches no geodata
 // unasked. It goes into the GeoData directory, through the proxy while the core runs, and the
@@ -323,6 +332,14 @@ func (a *App) DownloadASNDatabase() {
 // its name says.
 func (a *App) placeExit(r *ExitRoute) {
 	r.Locating = a.exitLocating[r.Node]
+	if !r.Locating && len(a.exitAutoGroups) > 0 {
+		for _, g := range r.Groups {
+			if a.exitAutoGroups[g] {
+				r.Locating = true
+				break
+			}
+		}
+	}
 	m, ok := a.exitMeasured[r.Node]
 	if !ok {
 		return

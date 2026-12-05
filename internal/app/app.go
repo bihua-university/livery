@@ -1266,7 +1266,7 @@ func (a *App) startStreams() {
 						a.SetGroups(groups)
 						a.Nodes = nodes
 						a.exitProbeReady = probe
-						a.measureExits(false)
+						a.ensureExitRoutes(false)
 					})
 				}
 			}
@@ -1682,7 +1682,8 @@ func (a *App) SetSystemProxy(enable bool) {
 
 // SetProxyMode updates proxy mode (rule/global/direct) via Clash API & settings.
 func (a *App) SetProxyMode(mode model.ProxyMode) {
-	if mode != a.SettingsData.ProxyMode {
+	changed := mode != a.SettingsData.ProxyMode
+	if changed {
 		a.resetQuality()
 	}
 	a.SettingsData.ProxyMode = mode
@@ -1690,6 +1691,12 @@ func (a *App) SetProxyMode(mode model.ProxyMode) {
 	_ = a.PM.SaveSettings(a.SettingsData)
 	a.RefreshTray()
 	if a.CoreInfo.Status == model.CoreRunning {
+		if changed {
+			if a.exitAutoSelecting {
+				a.stopAutoSelecting()
+			}
+			a.ensureExitRoutes(false)
+		}
 		go func() {
 			_ = a.APIClient().SetMode(context.Background(), mode)
 		}()
