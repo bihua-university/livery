@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 )
 
@@ -998,4 +999,47 @@ func TestE2EMihomoAttachedMemoryProxiesRulesAndSettings(t *testing.T) {
 	h.waitUntil(5*time.Second, "overview displays Stopped after detach", func(nodes []autoNode) bool {
 		return hasNodeText(nodes, "Stopped")
 	})
+}
+
+func TestE2ETUNColdStartResetAndGeoSource(t *testing.T) {
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(stopped.Close)
+
+	settings := baseTestSettings(stopped.Listener.Addr().(*net.TCPAddr).Port)
+	settings.TUNEnabled = true
+	settings.GeoSource = model.GeoSourceCN
+	h := launchE2EApp(t, settings)
+
+	h.waitUntil(5*time.Second, "overview renders canonical TUN Mode card without old relaunch banner", func(nodes []autoNode) bool {
+		return hasNodeText(nodes, "TUN 模式") && !hasNodeText(nodes, "以管理员身份重启")
+	})
+
+	if runtime.GOOS == "windows" && !core.IsElevated() {
+		h.waitUntil(5*time.Second, "cold start resets persisted TUNEnabled without Core Service", func(_ []autoNode) bool {
+			return !h.readSettings().TUNEnabled
+		})
+	}
+
+	h.pressKey("nav-settings")
+	h.waitUntil(5*time.Second, "settings renders Geo download source without custom URL block", func(nodes []autoNode) bool {
+		hasGeo := hasNodeText(nodes, "数据库下载源") && !hasNodeText(nodes, "自定义数据库下载源")
+		if runtime.GOOS == "windows" {
+			_, hasInstall := findByKey(nodes, "svc-install")
+			return hasGeo && hasNodeText(nodes, "提权服务") && hasInstall
+		}
+		return hasGeo
+	})
+
+	for _, tc := range []struct {
+		label string
+		want  model.GeoSource
+	}{
+		{"GitHub 直连", model.GeoSourceGitHub},
+		{"国内镜像", model.GeoSourceCN},
+	} {
+		h.pressLabelWithin("set-geo-source", tc.label)
+		h.waitUntil(5*time.Second, "persisted geo_source "+string(tc.want), func(_ []autoNode) bool {
+			return h.readSettings().GeoSource == tc.want
+		})
+	}
 }
