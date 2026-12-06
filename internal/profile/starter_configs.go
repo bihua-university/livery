@@ -13,9 +13,11 @@ dns:
     - "+.lan"
     - "+.local"
     - "+.ts.net"
-    - "dns.msftnsci.com"
-    - "www.msftnsci.com"
+    - "dns.msftncsi.com"
+    - "www.msftncsi.com"
+    - "ipv6.msftncsi.com"
     - "www.msftconnecttest.com"
+    - "ipv6.msftconnecttest.com"
   proxy-server-nameserver:
     - 223.5.5.5
     - 119.29.29.29

@@ -2,6 +2,7 @@ package profile
 
 import (
 	"errors"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -237,5 +238,81 @@ func TestMihomoExtensionScriptErrorsTimeoutAndLifecycle(t *testing.T) {
 	}
 	if _, err := os.Stat(mgr.ProfileScriptPath(dup.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected Delete to remove Profile Script file, stat err=%v", err)
+	}
+}
+
+func TestMihomoExtensionScriptFakeIPv6CarvedFromTUNExcludes(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	globalJS := `
+function main(config) {
+  config.dns = {
+    enable: true,
+    ipv6: true,
+    "enhanced-mode": "fake-ip",
+    "fake-ip-range": "198.18.0.1/16",
+    "fake-ip-range6": "fdfe:dcba:9876::1/64",
+    nameserver: ["https://223.5.5.5/dns-query"],
+  };
+  return config;
+}
+`
+	if err := mgr.WriteGlobalScript(globalJS); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := mgr.Settings()
+	settings.CoreType = model.CoreMihomo
+	settings.TUNEnabled = true
+	settings.TUNBypassPrivateRoute = true
+	settings.GlobalScriptEnabled = true
+
+	out, err := mgr.RenderActive(settings)
+	if err != nil {
+		t.Fatalf("RenderActive: %v", err)
+	}
+	var cfg map[string]any
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	excludes := strSlice(cfg["tun"].(map[string]any)["route-exclude-address"])
+	for _, raw := range excludes {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			t.Fatalf("invalid CIDR %q: %v", raw, err)
+		}
+		if p.Contains(netip.MustParseAddr("fdfe:dcba:9876::24")) {
+			t.Fatalf("script fake-ip-range6 address was excluded by %q", raw)
+		}
+	}
+	if !routesContainIP(t, excludes, "fd12:3456::1") || !routesContainIP(t, excludes, "fd7a:115c:a1e0::1") {
+		t.Fatalf("expected non-Fake-IP ULA and Tailscale addresses excluded, got %v", excludes)
+	}
+	filters := strSlice(cfg["dns"].(map[string]any)["fake-ip-filter"])
+	if !slices.Contains(filters, "ipv6.msftconnecttest.com") || !slices.Contains(filters, "dns.msftncsi.com") {
+		t.Fatalf("expected IPv4/IPv6 NCSI hosts preserved after script DNS replacement, got %v", filters)
+	}
+
+	// If a script deletes config.dns under TUN + IPv6=true, enforceMihomoTUNInvariant restores IPv6 DNS.
+	on := true
+	settings.IPv6 = &on
+	if err := mgr.WriteGlobalScript(`function main(config) { delete config.dns; return config; }`); err != nil {
+		t.Fatal(err)
+	}
+	restoredOut, err := mgr.RenderActive(settings)
+	if err != nil {
+		t.Fatalf("RenderActive(delete dns): %v", err)
+	}
+	var restored map[string]any
+	if err := yaml.Unmarshal(restoredOut, &restored); err != nil {
+		t.Fatal(err)
+	}
+	restoredDNS := restored["dns"].(map[string]any)
+	if restoredDNS["enable"] != true || restoredDNS["ipv6"] != true || restoredDNS["fake-ip-range6"] != defaultMihomoFakeIPRange6 {
+		t.Fatalf("expected TUN invariant to restore IPv6 DNS after deletion, got %+v", restoredDNS)
 	}
 }

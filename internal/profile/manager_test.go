@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -695,15 +696,23 @@ rules:
 		}
 	}
 	hijacks := strSlice(tunObj["dns-hijack"])
-	if !containsStr(hijacks, "any:53") {
-		t.Fatalf("expected default dns-hijack any:53, got %v", hijacks)
+	for _, want := range []string{"any:53", "tcp://any:53"} {
+		if !containsStr(hijacks, want) {
+			t.Fatalf("expected default dns-hijack %q, got %v", want, hijacks)
+		}
 	}
 	if runtime.GOOS == "darwin" && tunObj["dns-mode"] != "native" {
 		t.Fatalf("expected darwin mihomo tun.dns-mode=native, got %v", tunObj["dns-mode"])
 	}
 	dnsObj := parsed["dns"].(map[string]any)
 	filters := strSlice(dnsObj["fake-ip-filter"])
-	for _, ncsi := range microsoftNCSIFakeIPFilters {
+	for _, ncsi := range []string{
+		"dns.msftncsi.com",
+		"www.msftncsi.com",
+		"ipv6.msftncsi.com",
+		"www.msftconnecttest.com",
+		"ipv6.msftconnecttest.com",
+	} {
 		if !containsStr(filters, ncsi) {
 			t.Fatalf("expected NCSI domain %q in fake-ip-filter, got %v", ncsi, filters)
 		}
@@ -724,5 +733,172 @@ rules:
 	}
 	if !containsStr(excludesNoPriv, "198.51.100.0/24") || !containsStr(excludesNoPriv, "100.64.0.0/10") {
 		t.Fatalf("expected custom and Tailscale CIDRs preserved, got %v", excludesNoPriv)
+	}
+}
+
+func routesContainIP(t *testing.T, cidrs []string, ipStr string) bool {
+	t.Helper()
+	addr := netip.MustParseAddr(ipStr)
+	for _, raw := range cidrs {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			t.Fatalf("invalid CIDR %q in route-exclude-address: %v", raw, err)
+		}
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCompileMihomoIPv6SyncsDNSAndCarvesFakeIPFromRouteExcludes(t *testing.T) {
+	on, off := true, false
+
+	// 1. Enabling IPv6 under TUN + fake-ip injects defaultMihomoFakeIPRange6 (2001:2::1/48),
+	// keeping fc00::/7 intact without blackholing IPv6 Fake-IPs.
+	settings := model.DefaultSettings()
+	settings.CoreType = model.CoreMihomo
+	settings.TUNEnabled = true
+	settings.TUNBypassPrivateRoute = true
+	settings.IPv6 = &on
+
+	raw := []byte("proxies: []\ntun:\n  dns-hijack:\n    - 0.0.0.0:53\nrules:\n  - MATCH,DIRECT\n")
+	compiled, err := CompileMihomo(raw, model.Profile{}, settings)
+	if err != nil {
+		t.Fatalf("CompileMihomo(IPv6=true): %v", err)
+	}
+	var cfg map[string]any
+	if err := yaml.Unmarshal(compiled, &cfg); err != nil {
+		t.Fatalf("yaml.Unmarshal: %v", err)
+	}
+	if cfg["ipv6"] != true {
+		t.Fatalf("expected top-level ipv6=true, got %v", cfg["ipv6"])
+	}
+	dnsObj, _ := cfg["dns"].(map[string]any)
+	if dnsObj == nil || dnsObj["ipv6"] != true || dnsObj["fake-ip-range6"] != defaultMihomoFakeIPRange6 {
+		t.Fatalf("expected dns.ipv6=true and fake-ip-range6=%q, got %+v", defaultMihomoFakeIPRange6, dnsObj)
+	}
+	tunObj := cfg["tun"].(map[string]any)
+	hijacks := strSlice(tunObj["dns-hijack"])
+	if !containsStr(hijacks, "any:53") || !containsStr(hijacks, "tcp://any:53") {
+		t.Fatalf("expected legacy IPv4-only dns-hijack upgraded to dual-stack, got %v", hijacks)
+	}
+	excludes := strSlice(tunObj["route-exclude-address"])
+	if !containsStr(excludes, "fc00::/7") {
+		t.Fatalf("expected fc00::/7 intact when using %q, got %v", defaultMihomoFakeIPRange6, excludes)
+	}
+	if routesContainIP(t, excludes, "2001:2::4") {
+		t.Fatalf("expected default IPv6 Fake-IP 2001:2::4 not to be excluded, got %v", excludes)
+	}
+
+	// 2. Custom ULA fake-ip-range6 and RFC1918 fake-ip-range are carved across all three
+	// Mihomo route-exclude keys, dropping subsets, deduping case-insensitively, and keeping non-CIDRs.
+	customRaw := []byte(`proxies: []
+tun:
+  dns-hijack:
+    - 198.18.0.2:53
+  inet4-route-exclude-address:
+    - 10.0.0.0/8
+    - 10.198.1.0/24
+  inet6-route-exclude-address:
+    - FC00::/8
+    - fc00::/7
+    - fdfe:dcba:9876::/96
+    - custom-non-cidr
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 10.198.0.1/16
+  fake-ip-range6: fdfe:dcba:9876::1/64
+  nameserver:
+    - 223.5.5.5
+rules:
+  - MATCH,DIRECT
+`)
+	compiledCustom, err := CompileMihomo(customRaw, model.Profile{}, settings)
+	if err != nil {
+		t.Fatalf("CompileMihomo(custom fake-ip-range6): %v", err)
+	}
+	var customCfg map[string]any
+	if err := yaml.Unmarshal(compiledCustom, &customCfg); err != nil {
+		t.Fatalf("yaml.Unmarshal custom: %v", err)
+	}
+	customTUN := customCfg["tun"].(map[string]any)
+	if got := strSlice(customTUN["dns-hijack"]); len(got) != 1 || got[0] != "198.18.0.2:53" {
+		t.Fatalf("expected custom dns-hijack preserved, got %v", got)
+	}
+	customExcludes := strSlice(customTUN["route-exclude-address"])
+	for _, fakeIP := range []string{"fdfe:dcba:9876::1", "fdfe:dcba:9876::24", "10.198.0.42"} {
+		if routesContainIP(t, customExcludes, fakeIP) {
+			t.Fatalf("expected custom Fake-IP %s not to be excluded, got %v", fakeIP, customExcludes)
+		}
+	}
+	for _, privateIP := range []string{"fdfe:dcba:9876:1::1", "fd12:3456::1", "fd7a:115c:a1e0::1", "10.0.0.1", "10.197.255.254"} {
+		if !routesContainIP(t, customExcludes, privateIP) {
+			t.Fatalf("expected private IP %s to remain excluded, got %v", privateIP, customExcludes)
+		}
+	}
+	inet4Excludes := strSlice(customTUN["inet4-route-exclude-address"])
+	if routesContainIP(t, inet4Excludes, "10.198.1.5") || !routesContainIP(t, inet4Excludes, "10.0.0.1") {
+		t.Fatalf("unexpected inet4-route-exclude-address: %v", inet4Excludes)
+	}
+	inet6Excludes := strSlice(customTUN["inet6-route-exclude-address"])
+	if !containsStr(inet6Excludes, "custom-non-cidr") {
+		t.Fatalf("expected non-CIDR entry preserved in inet6-route-exclude-address, got %v", inet6Excludes)
+	}
+	var inet6CIDRs []string
+	fc00Slash8Count := 0
+	for _, entry := range inet6Excludes {
+		if entry == "custom-non-cidr" {
+			continue
+		}
+		if strings.EqualFold(entry, "fc00::/8") {
+			fc00Slash8Count++
+		}
+		inet6CIDRs = append(inet6CIDRs, entry)
+	}
+	if fc00Slash8Count != 1 {
+		t.Fatalf("expected case-insensitive dedup of fc00::/8, got %d copies in %v", fc00Slash8Count, inet6Excludes)
+	}
+	if routesContainIP(t, inet6CIDRs, "fdfe:dcba:9876::24") || !routesContainIP(t, inet6CIDRs, "fd12:3456::1") {
+		t.Fatalf("unexpected inet6-route-exclude-address: %v", inet6Excludes)
+	}
+
+	// 3. IPv6=false disables dns.ipv6 and keeps fc00::/7 intact.
+	settings.IPv6 = &off
+	compiledOff, err := CompileMihomo(customRaw, model.Profile{}, settings)
+	if err != nil {
+		t.Fatalf("CompileMihomo(IPv6=false): %v", err)
+	}
+	var offCfg map[string]any
+	if err := yaml.Unmarshal(compiledOff, &offCfg); err != nil {
+		t.Fatalf("yaml.Unmarshal off: %v", err)
+	}
+	if offCfg["dns"].(map[string]any)["ipv6"] != false {
+		t.Fatalf("expected dns.ipv6=false when AppSettings.IPv6=false, got %v", offCfg["dns"].(map[string]any)["ipv6"])
+	}
+	offExcludes := strSlice(offCfg["tun"].(map[string]any)["route-exclude-address"])
+	if !containsStr(offExcludes, "fc00::/7") {
+		t.Fatalf("expected fc00::/7 intact when dns.ipv6=false, got %v", offExcludes)
+	}
+
+	// 4. redir-host leaves fc00::/7 intact and does not inject fake-ip-range6.
+	settings.IPv6 = &on
+	redirProf := model.Profile{Override: model.ProfileOverride{DNSMode: "redir-host"}}
+	compiledRedir, err := CompileMihomo(raw, redirProf, settings)
+	if err != nil {
+		t.Fatalf("CompileMihomo(redir-host): %v", err)
+	}
+	var redirCfg map[string]any
+	if err := yaml.Unmarshal(compiledRedir, &redirCfg); err != nil {
+		t.Fatalf("yaml.Unmarshal redir: %v", err)
+	}
+	redirDNS := redirCfg["dns"].(map[string]any)
+	if redirDNS["ipv6"] != true || redirDNS["fake-ip-range6"] != nil {
+		t.Fatalf("expected redir-host dns.ipv6=true without fake-ip-range6, got %+v", redirDNS)
+	}
+	redirExcludes := strSlice(redirCfg["tun"].(map[string]any)["route-exclude-address"])
+	if !containsStr(redirExcludes, "fc00::/7") {
+		t.Fatalf("expected fc00::/7 intact in redir-host mode, got %v", redirExcludes)
 	}
 }

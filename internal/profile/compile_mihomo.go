@@ -3,6 +3,7 @@ package profile
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
 	"runtime"
 	"strings"
 
@@ -141,8 +142,8 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 		tunObj["strict-route"] = settings.TUNStrictRoute
 		tunObj["auto-detect-interface"] = true
 		tunObj["device"] = iface
-		if len(strSlice(tunObj["dns-hijack"])) == 0 {
-			tunObj["dns-hijack"] = []string{"any:53"}
+		if isIPv4OnlyDNSHijack(strSlice(tunObj["dns-hijack"])) {
+			tunObj["dns-hijack"] = []string{"any:53", "tcp://any:53"}
 		}
 		if runtime.GOOS == "darwin" && strings.TrimSpace(strVal(tunObj["dns-mode"])) == "" {
 			tunObj["dns-mode"] = "native"
@@ -177,6 +178,7 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 			dns["nameserver"] = defaultMihomoDNSMap()["nameserver"]
 		}
 	}
+	applyMihomoIPv6DNS(dns, settings.IPv6)
 	if boolVal(dns["enable"]) {
 		ensureMihomoTailscaleDNS(dns)
 	}
@@ -234,6 +236,7 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 		applyMihomoController(cfg, settings)
 		enforceMihomoTUNInvariant(cfg, settings)
 	}
+	ensureMihomoTUNFakeIPRoutes(cfg)
 
 	// 6. Custom routing rules & Tailscale direct bypass rules injection.
 	existing := strSlice(cfg["rules"])
@@ -312,6 +315,7 @@ func enforceMihomoTUNInvariant(cfg map[string]any, settings model.AppSettings) {
 		dns, _ := cfg["dns"].(map[string]any)
 		if dns == nil {
 			dns = defaultMihomoDNSMap()
+			applyMihomoIPv6DNS(dns, settings.IPv6)
 			cfg["dns"] = dns
 		}
 		dns["enable"] = true
@@ -367,9 +371,167 @@ var tailscaleRouteExcludeAddresses = []string{
 }
 
 var microsoftNCSIFakeIPFilters = []string{
-	"dns.msftnsci.com",
-	"www.msftnsci.com",
+	"dns.msftncsi.com",
+	"www.msftncsi.com",
+	"ipv6.msftncsi.com",
 	"www.msftconnecttest.com",
+	"ipv6.msftconnecttest.com",
+}
+
+const (
+	defaultMihomoFakeIPRange  = "198.18.0.1/16"
+	// RFC 5180 IPv6 benchmarking block: mirrors 198.18.0.1/16, avoids fc00::/7 ULA exclusions,
+	// and is required because Mihomo returns ENODATA for AAAA queries when fake-ip-range6 is empty.
+	defaultMihomoFakeIPRange6 = "2001:2::1/48"
+)
+
+func isIPv4OnlyDNSHijack(entries []string) bool {
+	if len(entries) == 0 {
+		return true
+	}
+	for _, raw := range entries {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		s = strings.TrimPrefix(s, "udp://")
+		s = strings.TrimPrefix(s, "tcp://")
+		if s != "0.0.0.0:53" {
+			return false
+		}
+	}
+	return true
+}
+
+func applyMihomoIPv6DNS(dnsObj map[string]any, ipv6 *bool) {
+	if ipv6 == nil || dnsObj == nil {
+		return
+	}
+	dnsObj["ipv6"] = *ipv6
+	if *ipv6 && strings.EqualFold(strings.TrimSpace(strVal(dnsObj["enhanced-mode"])), "fake-ip") &&
+		strings.TrimSpace(strVal(dnsObj["fake-ip-range6"])) == "" {
+		dnsObj["fake-ip-range6"] = defaultMihomoFakeIPRange6
+	}
+}
+
+// ensureMihomoTUNFakeIPRoutes carves active Fake-IP CIDRs out of Mihomo's TUN route-exclude lists
+// so private-route bypasses (notably fc00::/7) do not blackhole Fake-IP traffic.
+func ensureMihomoTUNFakeIPRoutes(cfg map[string]any) {
+	tunObj, _ := cfg["tun"].(map[string]any)
+	if tunObj == nil || !boolVal(tunObj["enable"]) {
+		return
+	}
+	dnsObj, _ := cfg["dns"].(map[string]any)
+	if dnsObj == nil || !boolVal(dnsObj["enable"]) {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(strVal(dnsObj["enhanced-mode"])), "fake-ip") {
+		return
+	}
+
+	var keep []netip.Prefix
+	v4Raw := strings.TrimSpace(strVal(dnsObj["fake-ip-range"]))
+	if v4Raw == "" {
+		v4Raw = defaultMihomoFakeIPRange
+	}
+	if p, err := netip.ParsePrefix(v4Raw); err == nil {
+		keep = append(keep, p.Masked())
+	}
+	if boolVal(dnsObj["ipv6"]) {
+		if v6Raw := strings.TrimSpace(strVal(dnsObj["fake-ip-range6"])); v6Raw != "" {
+			if p, err := netip.ParsePrefix(v6Raw); err == nil {
+				keep = append(keep, p.Masked())
+			}
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+
+	for _, key := range []string{"route-exclude-address", "inet4-route-exclude-address", "inet6-route-exclude-address"} {
+		excludes := strSlice(tunObj[key])
+		if len(excludes) == 0 {
+			continue
+		}
+		if adjusted, changed := excludePrefixesFromRoutes(excludes, keep); changed {
+			tunObj[key] = adjusted
+		}
+	}
+}
+
+func excludePrefixesFromRoutes(excludes []string, keep []netip.Prefix) ([]string, bool) {
+	out := make([]string, 0, len(excludes))
+	changed := false
+	for _, raw := range excludes {
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			out = append(out, raw)
+			continue
+		}
+		parts := []netip.Prefix{p.Masked()}
+		split := false
+		for _, k := range keep {
+			var next []netip.Prefix
+			for _, cur := range parts {
+				if !cur.Overlaps(k) {
+					next = append(next, cur)
+					continue
+				}
+				split = true
+				next = append(next, subtractPrefix(cur, k)...)
+			}
+			parts = next
+		}
+		if !split {
+			out = append(out, raw)
+			continue
+		}
+		changed = true
+		for _, part := range parts {
+			out = append(out, part.String())
+		}
+	}
+	if !changed {
+		return excludes, false
+	}
+	return appendUniqueStrings(nil, out...), true
+}
+
+// subtractPrefix returns the minimal disjoint set of prefixes covering outer \ inner.
+func subtractPrefix(outer, inner netip.Prefix) []netip.Prefix {
+	outer = outer.Masked()
+	inner = inner.Masked()
+	if !outer.Overlaps(inner) {
+		return []netip.Prefix{outer}
+	}
+	if outer.Bits() >= inner.Bits() {
+		return nil
+	}
+	var out []netip.Prefix
+	cur := outer
+	for cur.Bits() < inner.Bits() {
+		left, right := splitPrefix(cur)
+		if left.Overlaps(inner) {
+			out = append(out, right)
+			cur = left
+		} else {
+			out = append(out, left)
+			cur = right
+		}
+	}
+	return out
+}
+
+func splitPrefix(p netip.Prefix) (netip.Prefix, netip.Prefix) {
+	p = p.Masked()
+	bits := p.Bits()
+	addr := p.Addr()
+	left := netip.PrefixFrom(addr, bits+1)
+	if addr.Is4() {
+		b := addr.As4()
+		b[bits/8] |= 1 << (7 - bits%8)
+		return left, netip.PrefixFrom(netip.AddrFrom4(b), bits+1)
+	}
+	b := addr.As16()
+	b[bits/8] |= 1 << (7 - bits%8)
+	return left, netip.PrefixFrom(netip.AddrFrom16(b), bits+1)
 }
 
 func defaultMihomoDNSMap() map[string]any {
