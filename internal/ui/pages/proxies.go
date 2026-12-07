@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
@@ -16,299 +17,344 @@ import (
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
+// proxiesShown is what the proxies page shows under its toolbar.
+type proxiesShown uint8
+
+const (
+	proxiesStopped proxiesShown = iota
+	proxiesLoading
+	proxiesGroups
+)
+
 // Proxies renders the proxy toolbar and two-column accordion proxy group cards.
-func Proxies(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	ui.Column(c).Fill().Padding(16).Gap(12).MinHeight(0).Children(func() {
-		// Top toolbar
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-			components.SegmentedValue(c.Key("px-mode-seg"), p, s, a.SettingsData.ProxyMode, []components.SegmentOption[model.ProxyMode]{
-				{Value: model.ModeRule, Label: a.Tr("规则模式", "Rule")},
-				{Value: model.ModeGlobal, Label: a.Tr("全局模式", "Global")},
-				{Value: model.ModeDirect, Label: a.Tr("直连模式", "Direct")},
-			}, a.SetProxyMode)
+func Proxies(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	// The first group starts open while none is.
+	ui.Watch(live(a, func() string {
+		if len(a.ExpandedGroups) > 0 || a.CoreInfo.Status != model.CoreRunning {
+			return ""
+		}
+		if groups := a.OrderedGroups(); len(groups) > 0 {
+			return groups[0].Name
+		}
+		return ""
+	}), func(first, _ string) {
+		if first == "" {
+			return
+		}
+		if a.ExpandedGroups == nil {
+			a.ExpandedGroups = make(map[string]bool)
+		}
+		a.ExpandedGroups[first] = true
+		a.Touch()
+	})
 
-			ui.SearchField(c.Key("proxy-search"), &a.ProxySearch).
-				Placeholder(a.Tr("搜索分组、节点或协议...", "Search groups or nodes...")).
-				Width(220)
+	ui.Column().Style(pageStyle).Children(func() {
+		proxiesToolbar(a, p, ts)
 
-			sortLabels := []string{a.Tr("默认", "Default"), a.Tr("延迟", "Latency"), a.Tr("名称", "Name")}
-			components.Segmented(c.Key("px-sort-seg"), p, s, &a.ProxySort, sortLabels)
-			hide := a.SettingsData.HideTimedOutNodes
-			if ui.Checkbox(c.Key("px-hide-timeouts"), &hide, a.Tr("隐藏超时节点", "Hide timed-out nodes")).Disabled(a.SavingPreference).Changed() {
-				a.SavePreference(func(s *model.AppSettings) { s.HideTimedOutNodes = hide }, nil)
+		ui.DynamicOn(live(a, func() proxiesShown {
+			switch {
+			case a.CoreInfo.Status != model.CoreRunning:
+				return proxiesStopped
+			case len(a.Groups) == 0:
+				return proxiesLoading
 			}
-
-			ui.Spacer(c)
-
-			if a.CoreInfo.Status == model.CoreRunning && len(a.Groups) > 0 {
-				expandedCount := 0
-				for _, g := range a.Groups {
-					if a.IsGroupExpanded(g.Name) {
-						expandedCount++
-					}
-				}
-				allExpanded := expandedCount == len(a.Groups)
-				expandLbl := a.Tr("全部展开", "Expand All")
-				if allExpanded {
-					expandLbl = a.Tr("全部折叠", "Collapse All")
-				}
-				if components.ActionButton(c, p, s, icons.Layers, expandLbl).Clicked() {
-					a.SetAllGroupsExpanded(!allExpanded)
-				}
-
-				if components.IconActionButton(c, p, icons.Refresh, a.Tr("刷新列表", "Refresh")).Clicked() {
-					go func() {
-						if groups, nodes, _, err := a.APIClient().GetProxies(context.Background()); err == nil {
-							a.UpdateUI(func() {
-								a.SetGroups(groups)
-								a.Nodes = nodes
-							})
-						}
-					}()
-				}
+			return proxiesGroups
+		}), func(shown proxiesShown) {
+			switch shown {
+			case proxiesStopped:
+				coreStoppedState(a, p, ts, icons.Proxies,
+					a.Tr("启动核心后可在此切换策略组与测试节点延迟。", "Start the core to switch outbound groups and measure node latency."))
+			case proxiesLoading:
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+					ui.Spinner()
+					ui.Text(a.Tr("正在读取代理策略组...", "Loading proxy groups...")).Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
+				})
+			default:
+				proxyGroups(a, p, ts)
 			}
 		})
+	})
+}
 
-		if a.CoreInfo.Status != model.CoreRunning {
-			coreStoppedState(c, a, p, s, icons.Proxies,
-				a.Tr("启动核心后可在此切换策略组与测试节点延迟。", "Start the core to switch outbound groups and measure node latency."))
-			return
-		}
+func proxiesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ui.Row().Style(toolbarStyle).Children(func() {
+		components.SegmentedValue(a, p, ts, live(a, func() model.ProxyMode { return a.SettingsData.ProxyMode }), []components.SegmentOption[model.ProxyMode]{
+			{Value: model.ModeRule, Label: a.Tr("规则模式", "Rule")},
+			{Value: model.ModeGlobal, Label: a.Tr("全局模式", "Global")},
+			{Value: model.ModeDirect, Label: a.Tr("直连模式", "Direct")},
+		}, a.SetProxyMode).Key("px-mode-seg")
 
-		if len(a.Groups) == 0 {
-			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				ui.Spinner(c)
-				ui.Text(c, a.Tr("正在读取代理策略组...", "Loading proxy groups...")).FontSize(s.SM).TextColor(p.ForegroundSubtle)
+		search, commitSearch := components.Field(a, &a.ProxySearch)
+		ui.SearchField(search).OnChange(commitSearch).
+			Placeholder(a.Tr("搜索分组、节点或协议...", "Search groups or nodes...")).
+			Key("proxy-search").Style(s.Width(220))
+
+		sort, commitSort := components.Field(a, &a.ProxySort)
+		components.Segmented(p, ts, sort, []string{a.Tr("默认", "Default"), a.Tr("延迟", "Latency"), a.Tr("名称", "Name")}).
+			Key("px-sort-seg").OnChange(commitSort)
+
+		hide := components.Mirror(a, func() bool { return a.SettingsData.HideTimedOutNodes })
+		ui.Checkbox(hide, a.Tr("隐藏超时节点", "Hide timed-out nodes")).Key("px-hide-timeouts").
+			Disabled(live(a, func() bool { return a.SavingPreference })).
+			OnChange(a.Act(func() {
+				on := hide.Peek()
+				a.SavePreference(func(s *model.AppSettings) { s.HideTimedOutNodes = on }, nil)
+			}))
+
+		ui.Spacer()
+
+		ui.Show(live(a, func() bool { return a.CoreInfo.Status == model.CoreRunning && len(a.Groups) > 0 }), func() {
+			allExpanded := func() bool {
+				for _, g := range a.Groups {
+					if !a.IsGroupExpanded(g.Name) {
+						return false
+					}
+				}
+				return true
+			}
+			components.ActionButton(p, ts, icons.Layers, live(a, func() string {
+				if allExpanded() {
+					return a.Tr("全部折叠", "Collapse All")
+				}
+				return a.Tr("全部展开", "Expand All")
+			})).OnClick(a.Act(func() { a.SetAllGroupsExpanded(!allExpanded()) }))
+
+			components.IconActionButton(p, icons.Refresh, a.Tr("刷新列表", "Refresh")).OnClick(func() {
+				go func() {
+					if groups, nodes, _, err := a.APIClient().GetProxies(context.Background()); err == nil {
+						a.UpdateUI(func() {
+							a.SetGroups(groups)
+							a.Nodes = nodes
+						})
+					}
+				}()
 			})
-			return
+		})
+	})
+}
+
+// groupEntry is a proxy group the page shows: whether the search matched its own name.
+type groupEntry struct {
+	name         string
+	groupMatches bool
+}
+
+// proxyQuery is the search the proxies page filters by, lowercased.
+func proxyQuery(a *app.App) string { return strings.ToLower(strings.TrimSpace(a.ProxySearch)) }
+
+// visibleGroups lists the groups the search leaves, in their order.
+func visibleGroups(a *app.App) []groupEntry {
+	q := proxyQuery(a)
+	groups := a.OrderedGroups()
+	visible := make([]groupEntry, 0, len(groups))
+	for _, g := range groups {
+		groupMatches := q != "" && strings.Contains(strings.ToLower(g.Name), q)
+		if q != "" && !groupMatches && len(filteredSortedNodes(a, g, q, groupMatches)) == 0 {
+			continue
 		}
+		visible = append(visible, groupEntry{name: g.Name, groupMatches: groupMatches})
+	}
+	return visible
+}
 
-		groups := a.OrderedGroups()
-		if len(a.ExpandedGroups) == 0 && len(groups) > 0 {
-			if a.ExpandedGroups == nil {
-				a.ExpandedGroups = make(map[string]bool)
-			}
-			a.ExpandedGroups[groups[0].Name] = true
-		}
-
-		q := strings.ToLower(strings.TrimSpace(a.ProxySearch))
-		type groupEntry struct {
-			group        model.ProxyGroup
-			nodes        []string
-			groupMatches bool
-		}
-		visible := make([]groupEntry, 0, len(groups))
-		for _, g := range groups {
-			groupMatches := q != "" && strings.Contains(strings.ToLower(g.Name), q)
-			expanded := a.IsGroupExpanded(g.Name) || q != ""
-			var nodes []string
-			if expanded || q != "" {
-				nodes = filteredSortedNodes(a, g, q, groupMatches)
-			}
-			if q != "" && !groupMatches && len(nodes) == 0 {
-				continue
-			}
-			visible = append(visible, groupEntry{group: g, nodes: nodes, groupMatches: groupMatches})
-		}
-
-		ui.Scroll(c.Key("proxy-groups-scroll")).TrackScroll(&a.ProxiesScrolled).Grow(1).MinHeight(0).Children(func() {
-			if len(visible) == 0 {
-				ui.Box(c).Padding(24).Center().Children(func() {
-					ui.Text(c, a.Tr("没有匹配的代理分组或节点", "No matching proxy groups or nodes")).
-						FontSize(s.SM).TextColor(p.ForegroundSubtle)
-				})
-				return
-			}
-
-			if len(visible) == 1 {
-				entry := visible[0]
-				expanded := a.IsGroupExpanded(entry.group.Name) || q != ""
-				proxyGroupAccordionCard(c, a, p, s, entry.group, entry.nodes, expanded, q, entry.groupMatches)
-				return
-			}
-
-			// Split visible groups across two independent vertical columns so expanding
-			// a group in one column never leaves whitespace beside it in the same row.
-			leftCol := make([]groupEntry, 0, (len(visible)+1)/2)
-			rightCol := make([]groupEntry, 0, len(visible)/2)
-			for i, entry := range visible {
-				if i%2 == 0 {
-					leftCol = append(leftCol, entry)
-				} else {
-					rightCol = append(rightCol, entry)
+func proxyGroups(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	visible := ui.NewMemoFunc(live(a, func() []groupEntry { return visibleGroups(a) }), slices.Equal)
+	column := func(parity int) func() []groupEntry {
+		return func() []groupEntry {
+			var out []groupEntry
+			for i, e := range visible.Get() {
+				if i%2 == parity {
+					out = append(out, e)
 				}
 			}
+			return out
+		}
+	}
+	card := func(e groupEntry) { proxyGroupAccordionCard(a, p, ts, e) }
+	key := func(e groupEntry) string { return e.name }
 
-			ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(10).Children(func() {
-					for _, entry := range leftCol {
-						expanded := a.IsGroupExpanded(entry.group.Name) || q != ""
-						proxyGroupAccordionCard(c, a, p, s, entry.group, entry.nodes, expanded, q, entry.groupMatches)
-					}
+	ui.ScrollView().Key("proxy-groups-scroll").TrackScroll(a.ProxiesScrolled).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.DynamicOn(func() int { return min(len(visible.Get()), 2) }, func(n int) {
+			switch n {
+			case 0:
+				ui.Box().Style(s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Text(a.Tr("没有匹配的代理分组或节点", "No matching proxy groups or nodes")).
+						Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(10).Children(func() {
-					for _, entry := range rightCol {
-						expanded := a.IsGroupExpanded(entry.group.Name) || q != ""
-						proxyGroupAccordionCard(c, a, p, s, entry.group, entry.nodes, expanded, q, entry.groupMatches)
+			case 1:
+				ui.For(visible, key, card)
+			default:
+				// Split visible groups across two independent vertical columns so expanding
+				// a group in one column never leaves whitespace beside it in the same row.
+				ui.Row().Style(s.Gap(12), s.Align(s.Start)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(10)).Children(func() {
+						ui.For(column(0), key, card)
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(10)).Children(func() {
+						ui.For(column(1), key, card)
+					})
+				})
+			}
+		})
+	})
+}
+
+// groupPanelMotion opens and closes a group's nodes, their room growing and shrinking.
+var groupPanelMotion = s.Of(
+	ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}}),
+	s.Enter(s.Collapse(true), s.Opacity(0.15)),
+	s.Exit(s.Collapse(true), s.Opacity(0.15)),
+)
+
+// chevronMotion turns a group's chevron as it opens and closes.
+var chevronMotion = ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}, Pose: true})
+
+// roundButton is the look of the small round buttons of a group's header.
+func roundButton(p theme.Palette) s.Attr {
+	return s.Of(
+		s.Width(26), s.Height(26),
+		s.Radius(theme.RadiusFull),
+		s.Background(p.Surface),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(p.Hover)),
+	)
+}
+
+func proxyGroupAccordionCard(a *app.App, p theme.Palette, ts theme.TypeScale, e groupEntry) {
+	gName := e.name
+	group := func() model.ProxyGroup {
+		for _, g := range a.Groups {
+			if g.Name == gName {
+				return g
+			}
+		}
+		return model.ProxyGroup{Name: gName}
+	}
+	expanded := live(a, func() bool { return a.IsGroupExpanded(gName) || proxyQuery(a) != "" })
+
+	ui.Column().Key("grp-card-"+gName).Style(
+		s.Width(s.Fill),
+		s.Background(p.Card),
+		s.BorderWidth(1),
+		s.BorderColor(p.CardBorder),
+		s.Radius(theme.RadiusXL),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		// Card header row: entire strip highlights on hover and toggles expand/collapse.
+		ui.ButtonBase().Key("grp-toggle-"+gName).Style(
+			s.Width(s.Fill),
+			s.Padding(10, 12),
+			s.Gap(10),
+			s.Justify(s.Start),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(p.SurfaceHover)),
+		).Label(gName).OnClick(a.Act(func() {
+			a.SelectedGroup = gName
+			a.ToggleGroupExpanded(gName)
+		})).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(gName).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
+				ui.Text(live(a, func() string {
+					g := group()
+					switch {
+					case g.Fixed != "":
+						return a.Tr("已固定 · ", "Pinned · ") + g.Fixed
+					case g.Now != "":
+						return g.Now
 					}
+					return g.Type
+				})).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+			})
+
+			ui.Show(live(a, func() bool { return group().Fixed != "" }), func() {
+				ui.ButtonBase().Key("grp-unfix-" + gName).Style(roundButton(p)).
+					Label(a.Tr("取消固定 ", "Unpin ") + gName).
+					Tooltip(a.Tr("取消固定，恢复自动", "Unpin and resume auto")).
+					OnClick(a.Act(func() { a.UnfixProxy(gName) })).
+					Children(func() {
+						ui.Icon(icons.X).Style(s.FontSize(13), s.TextColor(p.ForegroundSubtle))
+					})
+			})
+
+			ui.Show(expanded, func() {
+				ui.ButtonBase().Key("grp-test-" + gName).Style(roundButton(p)).
+					Label(a.Tr("组测速", "Test Group") + " " + gName).
+					Tooltip(a.Tr("组测速", "Test Group")).
+					OnClick(a.Act(func() { a.TestGroupDelay(gName) })).
+					Children(func() {
+						ui.Icon(icons.Zap).Style(s.FontSize(13), s.TextColor(p.ForegroundSubtle))
+					})
+			}, func() {
+				ui.Text(live(a, func() string { return group().Type })).
+					Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtlest), s.Padding(0, 4), s.SingleLine(true))
+			})
+
+			ui.Box().Style(
+				s.Width(26), s.Height(26),
+				s.Radius(theme.RadiusFull),
+				s.Background(p.Surface),
+				s.Align(s.Center), s.Justify(s.Center),
+			).Children(func() {
+				ui.Icon(icons.ChevronDown).Style(
+					s.FontSize(14),
+					s.TextColor(p.ForegroundSubtle),
+					s.Rotate(func() float32 {
+						if expanded() {
+							return 180
+						}
+						return 0
+					}),
+					chevronMotion,
+				)
+			})
+		})
+
+		ui.Show(expanded, func() {
+			ui.Column().Key("grp-body-"+gName).Style(
+				s.NoShrink(true),
+				s.Width(s.Fill),
+				s.Padding(2, 12, 12, 12),
+				groupPanelMotion,
+			).Children(func() {
+				tiles := live(a, func() []nodeTile { return groupTiles(a, group(), e.groupMatches) })
+				ui.Show(func() bool { return len(tiles()) == 0 }, func() {
+					ui.Box().Style(s.Padding(12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						ui.Text(a.Tr("该分组下没有匹配的节点", "No matching nodes in this group")).
+							Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
+					})
+				}, func() {
+					ui.Box().Style(s.Columns(s.Repeat(2, s.Fr(1))), s.Gap(8)).Children(func() {
+						ui.For(tiles, func(t nodeTile) string { return t.node.Name }, func(t nodeTile) {
+							proxyNodeTile(a, p, ts, gName, t)
+						})
+					})
 				})
 			})
 		})
 	})
 }
 
-func proxyGroupAccordionCard(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, g model.ProxyGroup, nodes []string, expanded bool, q string, groupMatches bool) {
+// nodeTile is what a node's tile in a group shows.
+type nodeTile struct {
+	node       model.ProxyNode
+	selected   bool
+	selectable bool
+}
+
+func groupTiles(a *app.App, g model.ProxyGroup, groupMatches bool) []nodeTile {
 	isAutoGroup := strings.EqualFold(g.Type, "Fallback") || strings.EqualFold(g.Type, "URLTest")
 	selectable := strings.EqualFold(g.Type, "Selector") ||
 		(model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo && isAutoGroup)
-	gName := g.Name
-
-	card := ui.Column(c.Key("grp-card-"+gName)).
-		FillWidth().
-		Background(p.Card).
-		Border(1, p.CardBorder).
-		Radius(theme.RadiusXL).
-		Gap(0).
-		Clip()
-
-	target := float32(0)
-	if expanded {
-		target = 1
+	names := filteredSortedNodes(a, g, proxyQuery(a), groupMatches)
+	out := make([]nodeTile, 0, len(names))
+	for _, name := range names {
+		node, ok := a.Nodes[name]
+		if !ok {
+			node = model.ProxyNode{Name: name, Type: "Outbound", Delay: -1}
+		}
+		out = append(out, nodeTile{node: node, selected: g.Now == name, selectable: selectable})
 	}
-	progress := card.Animate("expand", target, 220*time.Millisecond)
-
-	card.Children(func() {
-		// Card header row: entire strip highlights on hover and toggles expand/collapse.
-		header := ui.ButtonBase(c.Key("grp-toggle-"+gName)).
-			Row().
-			FillWidth().
-			Padding(10, 12).
-			Gap(10).
-			AlignItems(ui.Center).
-			Label(gName).
-			Cursor(ui.CursorPointer)
-		if header.Hovered() {
-			header.Background(p.SurfaceHover)
-		}
-		header.OnClick(func() {
-			a.SelectedGroup = gName
-			a.ToggleGroupExpanded(gName)
-		})
-		header.Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, gName).
-					FontSize(s.Base).
-					FontWeight(600).
-					TextColor(p.Foreground).
-					SingleLine()
-
-				sub := g.Type
-				if g.Fixed != "" {
-					sub = a.Tr("已固定 · ", "Pinned · ") + g.Fixed
-				} else if g.Now != "" {
-					sub = g.Now
-				}
-				ui.Text(c, sub).
-					FontSize(s.XS).
-					TextColor(p.ForegroundSubtle).
-					SingleLine()
-			})
-
-			if g.Fixed != "" {
-				unfixBtn := ui.ButtonBase(c.Key("grp-unfix-"+gName)).
-					Size(26, 26).
-					Center().
-					Radius(theme.RadiusFull).
-					Background(p.Surface).
-					Label(a.Tr("取消固定 ", "Unpin ") + gName).
-					Tooltip(a.Tr("取消固定，恢复自动", "Unpin and resume auto")).
-					Cursor(ui.CursorPointer)
-				if unfixBtn.Hovered() {
-					unfixBtn.Background(p.Hover)
-				}
-				unfixBtn.OnClick(func() { a.UnfixProxy(gName) })
-				unfixBtn.Children(func() {
-					ui.Icon(c, icons.X).FontSize(13).TextColor(p.ForegroundSubtle)
-				})
-			}
-
-			if expanded {
-				testBtn := ui.ButtonBase(c.Key("grp-test-"+gName)).
-					Size(26, 26).
-					Center().
-					Radius(theme.RadiusFull).
-					Background(p.Surface).
-					Label(a.Tr("组测速", "Test Group") + " " + gName).
-					Tooltip(a.Tr("组测速", "Test Group")).
-					Cursor(ui.CursorPointer)
-				if testBtn.Hovered() {
-					testBtn.Background(p.Hover)
-				}
-				testBtn.OnClick(func() { a.TestGroupDelay(gName) })
-				testBtn.Children(func() {
-					ui.Icon(c, icons.Zap).FontSize(13).TextColor(p.ForegroundSubtle)
-				})
-			} else {
-				ui.Text(c, g.Type).
-					FontSize(s.XS).
-					Font(theme.MonoFont()).
-					TextColor(p.ForegroundSubtlest).
-					Padding(0, 4).
-					SingleLine()
-			}
-
-			ui.Box(c).
-				Size(26, 26).
-				Center().
-				Radius(theme.RadiusFull).
-				Background(p.Surface).
-				Children(func() {
-					ui.Icon(c, icons.ChevronDown).
-						FontSize(14).
-						TextColor(p.ForegroundSubtle).
-						Rotate(180 * progress)
-				})
-		})
-
-		if !expanded && progress == 0 {
-			return
-		}
-		if nodes == nil {
-			nodes = filteredSortedNodes(a, g, q, groupMatches)
-		}
-
-		clip := ui.Column(c.Key("grp-clip-" + gName)).Shrink(0).FillWidth()
-		clip.Children(func() {
-			inner := ui.Column(c.Key("grp-body-"+gName)).
-				Shrink(0).
-				FillWidth().
-				Padding(2, 12, 12, 12)
-			inner.Children(func() {
-				if len(nodes) == 0 {
-					ui.Box(c).Padding(12).Center().Children(func() {
-						ui.Text(c, a.Tr("该分组下没有匹配的节点", "No matching nodes in this group")).
-							FontSize(s.SM).TextColor(p.ForegroundSubtle)
-					})
-					return
-				}
-				ui.Grid(c).Columns(2).Gap(8).Children(func() {
-					for _, nodeName := range nodes {
-						node, ok := a.Nodes[nodeName]
-						if !ok {
-							node = model.ProxyNode{Name: nodeName, Type: "Outbound", Delay: -1}
-						}
-						selected := g.Now == nodeName
-						proxyNodeTile(c, a, p, s, gName, node, selected, selectable)
-					}
-				})
-			})
-			if progress < 1 {
-				innerH := inner.Bounds().H
-				clip.ClipY().Height(progress * innerH)
-				inner.Opacity(0.15 + 0.85*progress)
-			}
-		})
-	})
+	return out
 }
 
 func filteredSortedNodes(a *app.App, g model.ProxyGroup, q string, includeAllOnGroupMatch bool) []string {
@@ -362,98 +408,83 @@ func filteredSortedNodes(a *app.App, g model.ProxyGroup, q string, includeAllOnG
 	return out
 }
 
-func proxyNodeTile(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, groupName string, node model.ProxyNode, selected, selectable bool) {
-	tile := ui.ButtonBase(c.Key("node-"+groupName+"-"+node.Name)).
-		Column().
-		Padding(10, 12).
-		Gap(10).
-		Radius(theme.RadiusLG).
-		Border(1, p.Border).
-		Label(node.Name)
-	if selectable {
-		tile.Cursor(ui.CursorPointer)
+func proxyNodeTile(a *app.App, p theme.Palette, ts theme.TypeScale, groupName string, t nodeTile) {
+	node := t.node
+	// The tile centers its name and latency.
+	look := s.Of(
+		s.Direction(s.Vertical),
+		s.Padding(10, 12),
+		s.Gap(10),
+		s.Radius(theme.RadiusLG),
+		s.BorderWidth(1),
+		s.BorderColor(p.Border),
+		s.Background(p.Surface),
+	)
+	switch {
+	case t.selected:
+		look = s.Of(look, s.Background(p.CardSelected), s.BorderColor(p.BorderHover))
+	case t.selectable:
+		look = s.Of(look, s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)))
 	}
-	if selected {
-		tile.Background(p.CardSelected).BorderColor(p.BorderHover)
-	} else {
-		tile.Background(p.Surface)
-		if tile.Hovered() && selectable {
-			tile.Background(p.SurfaceHover).BorderColor(p.BorderHover)
-		}
+	if t.selectable {
+		look = s.Of(look, s.Cursor(s.CursorPointer))
 	}
-	if selectable {
+	tile := ui.ButtonBase().Key("node-" + groupName + "-" + node.Name).Style(look).Label(node.Name)
+	if t.selectable {
 		gName, nName := groupName, node.Name
-		tile.OnClick(func() { a.SelectProxy(gName, nName) })
+		tile.OnClick(a.Act(func() { a.SelectProxy(gName, nName) }))
 	}
 
 	tile.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, node.Name).
-				FontSize(s.SM).
-				FontWeight(500).
-				TextColor(p.Foreground).
-				Grow(1).
-				SingleLine()
-			if selected {
-				ui.Box(c).
-					Size(18, 18).
-					Radius(theme.RadiusFull).
-					Background(p.Accent).
-					Center().
-					Children(func() {
-						ui.Icon(c, icons.Check).FontSize(11).TextColor(p.AccentForeground)
-					})
+		ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Text(node.Name).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+			if t.selected {
+				ui.Box().Style(
+					s.Width(18), s.Height(18),
+					s.Radius(theme.RadiusFull),
+					s.Background(p.Accent),
+					s.Align(s.Center), s.Justify(s.Center),
+				).Children(func() {
+					ui.Icon(icons.Check).Style(s.FontSize(11), s.TextColor(p.AccentForeground))
+				})
 			}
 		})
 
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Gap(6)).Children(func() {
 			proto := node.Type
 			if node.UDP {
 				proto += " · UDP"
 			}
-			ui.Text(c, proto).
-				FontSize(s.XS).
-				TextColor(p.ForegroundSubtle).
-				Grow(1).
-				SingleLine()
+			ui.Text(proto).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.Grow(1), s.SingleLine(true))
 
 			nName := node.Name
 			if node.Testing || node.Delay >= 0 {
-				delayText := components.FormatLatency(node.Delay, node.Testing, a.Tr("超时", "Timeout"))
-				dFg := components.LatencyTextColor(p, node.Delay, node.Testing)
-				delayBtn := ui.ButtonBase(c.Key("node-lat-"+groupName+"-"+nName)).
-					Padding(1, 4).
-					Radius(theme.RadiusSM).
-					Cursor(ui.CursorPointer).
-					Label(a.Tr("点击测速 ", "Test ") + nName).
-					Tooltip(a.Tr("点击测速", "Click to test latency"))
-				if delayBtn.Hovered() {
-					delayBtn.Background(p.Hover)
-				}
-				delayBtn.OnClick(func() { a.TestNodeDelay(nName) })
-				delayBtn.Children(func() {
-					ui.Text(c, delayText).
-						FontSize(s.XS).
-						Font(theme.MonoFont()).
-						FontFeatures("tnum").
-						TextColor(dFg).
-						SingleLine()
-				})
+				ui.ButtonBase().Key("node-lat-"+groupName+"-"+nName).Style(
+					s.Padding(1, 4),
+					s.Radius(theme.RadiusSM),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(p.Hover)),
+				).Label(a.Tr("点击测速 ", "Test ") + nName).
+					Tooltip(a.Tr("点击测速", "Click to test latency")).
+					OnClick(a.Act(func() { a.TestNodeDelay(nName) })).
+					Children(func() {
+						ui.Text(components.FormatLatency(node.Delay, node.Testing, a.Tr("超时", "Timeout"))).Style(
+							s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"),
+							s.TextColor(components.LatencyTextColor(p, node.Delay, node.Testing)), s.SingleLine(true),
+						)
+					})
 			} else {
-				zapBtn := ui.ButtonBase(c.Key("node-zap-"+groupName+"-"+nName)).
-					Size(20, 20).
-					Center().
-					Radius(theme.RadiusSM).
-					Cursor(ui.CursorPointer).
-					Label(a.Tr("点击测速 ", "Test ") + nName).
-					Tooltip(a.Tr("点击测速", "Click to test latency"))
-				if zapBtn.Hovered() {
-					zapBtn.Background(p.Hover)
-				}
-				zapBtn.OnClick(func() { a.TestNodeDelay(nName) })
-				zapBtn.Children(func() {
-					ui.Icon(c, icons.Zap).FontSize(12).TextColor(p.IconBlue)
-				})
+				ui.ButtonBase().Key("node-zap-"+groupName+"-"+nName).Style(
+					s.Width(20), s.Height(20),
+					s.Radius(theme.RadiusSM),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(p.Hover)),
+				).Label(a.Tr("点击测速 ", "Test ") + nName).
+					Tooltip(a.Tr("点击测速", "Click to test latency")).
+					OnClick(a.Act(func() { a.TestNodeDelay(nName) })).
+					Children(func() {
+						ui.Icon(icons.Zap).Style(s.FontSize(12), s.TextColor(p.IconBlue))
+					})
 			}
 		})
 	})
@@ -461,16 +492,19 @@ func proxyNodeTile(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale
 
 // coreStoppedState is a page's empty state while the core is not running, with the button that
 // starts it, labeled by what the core is doing.
-func coreStoppedState(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, icon *ui.SVG, subtitle string) {
-	start := a.Tr("立即启动核心", "Start Core")
-	if a.CoreRestarting {
-		start = a.Tr("重启中...", "Restarting...")
-	} else if a.CoreStarting || a.CoreInfo.Status == model.CoreStarting {
-		start = a.Tr("启动中...", "Starting...")
-	}
-	components.EmptyState(c, p, s, icon, a.CoreDisplayName()+a.Tr(" 核心未运行", " core is not running"), subtitle, func() {
-		if components.PrimaryActionButton(c, p, s, icons.Play, start).Disabled(a.IsCoreBusy()).Clicked() {
-			go a.StartCore()
+func coreStoppedState(a *app.App, p theme.Palette, ts theme.TypeScale, icon *ui.SVG, subtitle string) {
+	start := live(a, func() string {
+		switch {
+		case a.CoreRestarting:
+			return a.Tr("重启中...", "Restarting...")
+		case a.CoreStarting || a.CoreInfo.Status == model.CoreStarting:
+			return a.Tr("启动中...", "Starting...")
 		}
+		return a.Tr("立即启动核心", "Start Core")
+	})
+	components.EmptyState(p, ts, icon, a.CoreDisplayName()+a.Tr(" 核心未运行", " core is not running"), subtitle, func() {
+		components.PrimaryActionButton(p, ts, icons.Play, start).
+			Disabled(live(a, a.IsCoreBusy)).
+			OnClick(func() { go a.StartCore() })
 	})
 }

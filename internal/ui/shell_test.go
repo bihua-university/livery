@@ -2,6 +2,7 @@ package appui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -26,7 +27,7 @@ func TestSidebarOpensTheExitMap(t *testing.T) {
 	a.Groups = []model.ProxyGroup{{Name: "Proxy", Type: "Selector", Now: "🇯🇵 东京 01", All: []string{"🇯🇵 东京 01"}}}
 	a.Nodes = map[string]model.ProxyNode{"🇯🇵 东京 01": {Name: "🇯🇵 东京 01", Type: "Trojan", Delay: 62}}
 
-	tester := ui.NewTester(func(c *ui.Context) { View(c, a) }, 1120, 740)
+	tester := ui.NewTester(func() { View(a) }, 1120, 740)
 	if !tester.HasText("概览仪表盘") {
 		t.Fatal("the app should open on the overview")
 	}
@@ -37,6 +38,7 @@ func TestSidebarOpensTheExitMap(t *testing.T) {
 		t.Fatalf("page = %q after choosing 地图 in the sidebar", a.Page)
 	}
 	// The header names the page, and the page lists the exit.
+	tester.Frame()
 	for _, text := range []string{"出口地图", "出口节点", "东京 · Proxy"} {
 		if !tester.HasText(text) {
 			t.Errorf("the exit map page should show %q", text)
@@ -45,4 +47,99 @@ func TestSidebarOpensTheExitMap(t *testing.T) {
 	if tester.HasText("概览仪表盘") {
 		t.Error("the overview's title should be gone")
 	}
+	assertReactiveClean(t, tester)
+}
+
+// assertReactiveClean fails the test for the mistakes MyGo's graph saw while it ran: signals read
+// once where a binding should follow them, writes outside handlers, and effects that follow nothing.
+func assertReactiveClean(t *testing.T, tester *ui.Tester) {
+	t.Helper()
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tester.OwnedWrites(); len(w) > 0 {
+		t.Errorf("signal writes outside handlers: %v", w)
+	}
+	if e := tester.StaticEffects(); len(e) > 0 {
+		t.Errorf("effects that follow nothing: %v", e)
+	}
+}
+
+// TestEveryPageShowsAndFollowsTheApp opens each page in turn, under each language and a larger
+// font, and checks that MyGo's graph saw no mistakes on the way.
+func TestEveryPageShowsAndFollowsTheApp(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	a := app.New(pm, core.NewManager(dir, dir, nil, nil))
+	t.Cleanup(a.Shutdown)
+	a.CoreInfo.Status = model.CoreRunning
+	a.SettingsData.TUNEnabled = true
+	a.Groups = []model.ProxyGroup{{Name: "Proxy", Type: "Selector", Now: "🇯🇵 东京 01", All: []string{"🇯🇵 东京 01", "🇺🇸 洛杉矶 02"}}}
+	a.Nodes = map[string]model.ProxyNode{
+		"🇯🇵 东京 01":  {Name: "🇯🇵 东京 01", Type: "Trojan", Delay: 62},
+		"🇺🇸 洛杉矶 02": {Name: "🇺🇸 洛杉矶 02", Type: "VLESS", Delay: 180},
+	}
+	a.Conns = []model.Connection{{ID: "c1", Metadata: model.ConnectionMetadata{Host: "example.com", Network: "tcp", Type: "HTTPS"}, Chains: []string{"🇯🇵 东京 01"}, Rule: "Match"}}
+
+	tester := ui.NewTester(func() { View(a) }, 1120, 740)
+	pagesZH := []struct{ nav, title string }{
+		{"代理", "代理节点"},
+		{"地图", "出口地图"},
+		{"配置", "配置订阅"},
+		{"连接", "实时连接"},
+		{"规则", "分流规则"},
+		{"日志", "运行日志"},
+		{"设置", "系统设置"},
+		{"概览", "概览仪表盘"},
+	}
+	for _, pg := range pagesZH {
+		if err := tester.Click(pg.nav); err != nil {
+			t.Fatalf("Click(%s): %v", pg.nav, err)
+		}
+		tester.Advance(300 * time.Millisecond)
+		if !tester.HasText(pg.title) {
+			t.Errorf("after choosing %s the header should say %q", pg.nav, pg.title)
+		}
+	}
+
+	// The traffic the App takes in shows in the header without the view being made again.
+	a.UpdateUI(func() { a.CurrentDown = 2048 })
+	tester.Frame()
+	if !tester.HasText("2.0 KB/s") {
+		t.Error("the header should show the download rate the App took in")
+	}
+
+	// A modal opens as the App asks for it, and closes as it stops asking.
+	a.UpdateUI(func() { a.ShowNewProfileModal = true })
+	tester.Advance(300 * time.Millisecond)
+	if !tester.HasText("新建空白配置") {
+		t.Error("the new profile modal should show while the App asks for it")
+	}
+	if err := tester.Click("取消"); err != nil {
+		t.Fatalf("Click(取消): %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if a.ShowNewProfileModal {
+		t.Error("cancelling the modal should tell the App it closed")
+	}
+
+	// The interface is made anew in English, and follows a larger font in place.
+	a.UpdateUI(func() {
+		a.SettingsData.Language = model.LangEN
+		a.SettingsData.UIFontSize = 16
+	})
+	tester.Advance(300 * time.Millisecond)
+	for _, nav := range []string{"Proxies", "Map", "Profiles", "Connections", "Rules", "Logs", "Settings", "Overview"} {
+		if err := tester.Click(nav); err != nil {
+			t.Fatalf("Click(%s): %v", nav, err)
+		}
+		tester.Advance(300 * time.Millisecond)
+	}
+	if !tester.HasText("Overview") {
+		t.Error("the English interface should name the overview")
+	}
+	assertReactiveClean(t, tester)
 }

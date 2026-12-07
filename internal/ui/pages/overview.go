@@ -3,8 +3,10 @@ package pages
 import (
 	"fmt"
 	"runtime"
+	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 
@@ -16,296 +18,367 @@ import (
 )
 
 // Overview renders the minimalist Bento dashboard filling the viewport without vertical scrolling.
-func Overview(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	ui.Column(c).Fill().Padding(14).Gap(10).MinHeight(0).Children(func() {
-		overviewAlerts(c, a, p, s)
+func Overview(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14), s.Gap(10), s.MinHeight(0)).Children(func() {
+		overviewAlerts(a, p, ts)
 
 		// Row 1: Hero core status + Upload + Download (2fr : 1fr : 1fr)
-		ui.Grid(c).Shrink(0).ColumnTracks(ui.Fr(2).Min(280), ui.Fr(1).Min(150), ui.Fr(1).Min(150)).Gap(10).Children(func() {
-			overviewHeroCard(c, a, p, s)
-			trafficMetricCard(c, a, p, s,
+		ui.Box().Style(s.NoShrink(true), s.Columns(wideFirstTracks), s.Gap(10)).Children(func() {
+			overviewHeroCard(a, p, ts)
+			trafficMetricCard(a, p, ts,
 				a.Tr("上传", "Upload"), icons.ArrowUp, p.ChartUp,
-				a.CurrentUp, a.PeakUp, a.TotalUp)
-			trafficMetricCard(c, a, p, s,
+				func() (int64, int64, int64) { return a.CurrentUp, a.PeakUp, a.TotalUp })
+			trafficMetricCard(a, p, ts,
 				a.Tr("下载", "Download"), icons.ArrowDown, p.ChartDown,
-				a.CurrentDown, a.PeakDown, a.TotalDown)
+				func() (int64, int64, int64) { return a.CurrentDown, a.PeakDown, a.TotalDown })
 		})
 
 		// Row 2: Proxy Mode + System Proxy + TUN Mode (aligned 2fr : 1fr : 1fr)
-		overviewQuickControlsRow(c, a, p, s)
+		overviewQuickControlsRow(a, p, ts)
 
 		// Row 3: Local IP & LAN + Active Profile + Memory Info
-		overviewInfoTrio(c, a, p, s)
+		overviewInfoTrio(a, p, ts)
 
 		// Row 4: Live Traffic Chart + Exit Map + Proxy Groups Summary (stretches to fill remaining height)
-		overviewBottomRow(c, a, p, s)
+		overviewBottomRow(a, p, ts)
 	})
 }
 
-func overviewAlerts(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	coreName := a.CoreDisplayName()
-	if !a.CoreInfo.Found {
-		msg := fmt.Sprintf(a.Tr("您可以一键从 GitHub 下载最新版 %s 核心，或在设置中指定本地路径。", "Download the latest %s release automatically or set a custom binary path in Settings."), coreName)
-		if a.InstallStatus != "" {
-			msg = a.InstallStatus
-		}
-		components.AlertBanner(c, p, s,
-			fmt.Sprintf(a.Tr("未找到 %s 核心二进制文件", "%s core binary not found"), coreName),
-			msg, p.WarningSurface, p.Warning.Alpha(0.35), p.WarningSurfaceForeground, false,
-			func() {
-				if components.PrimaryActionButton(c, p, s, icons.Download, a.Tr("下载核心", "Install Core")).Disabled(a.InstallingCore).Clicked() {
-					a.StartInstallCore()
-				}
-				if components.ActionButton(c, p, s, icons.Settings, a.Tr("前往设置", "Settings")).Clicked() {
-					a.Page = app.PageSettings
-				}
-			},
-		)
-	} else if a.CoreInfo.Status == model.CoreError && a.CoreInfo.LastError != "" {
-		components.AlertBanner(c, p, s,
-			fmt.Sprintf(a.Tr("%s 启动或运行出错", "%s core error"), coreName),
-			a.CoreInfo.LastError, p.DestructiveSurface, p.Destructive.Alpha(0.35), p.DestructiveSurfaceFg, true,
-			func() {
-				if components.ActionButton(c, p, s, icons.Play, a.Tr("重试启动", "Retry Start")).Disabled(a.IsCoreBusy()).Clicked() {
-					go a.StartCore()
-				}
-				if components.ActionButton(c, p, s, icons.Logs, a.Tr("查看日志", "Logs")).Clicked() {
-					a.Page = app.PageLogs
-				}
-			},
-		)
-	}
+// wideFirstTracks are the columns of the overview's first rows: a wide card, then two narrow.
+var wideFirstTracks = s.Tracks(s.Fr(2).Min(280), s.Fr(1).Min(150), s.Fr(1).Min(150))
 
-	if runtime.GOOS != "windows" && !a.CoreInfo.IsElevated && a.SettingsData.TUNEnabled {
-		components.AlertBanner(c, p, s,
-			a.Tr("TUN 模式需要更高权限", "TUN mode requires elevated privileges"),
-			a.Tr("请使用 Root 权限运行，或为代理核心授予 CAP_NET_ADMIN 能力以创建 TUN 虚拟网卡。", "Run with root privileges or grant CAP_NET_ADMIN to the core binary to create the TUN interface."),
-			p.WarningSurface, p.Warning.Alpha(0.35), p.WarningSurfaceForeground, false, nil,
-		)
+// overviewAlert is the banner the overview shows about the core.
+type overviewAlert uint8
+
+const (
+	alertNone overviewAlert = iota
+	alertNoCore
+	alertCoreError
+)
+
+func overviewAlerts(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ui.DynamicOn(live(a, func() overviewAlert {
+		switch {
+		case !a.CoreInfo.Found:
+			return alertNoCore
+		case a.CoreInfo.Status == model.CoreError && a.CoreInfo.LastError != "":
+			return alertCoreError
+		}
+		return alertNone
+	}), func(alert overviewAlert) {
+		coreName := a.CoreDisplayName()
+		switch alert {
+		case alertNoCore:
+			msg := live(a, func() string {
+				if a.InstallStatus != "" {
+					return a.InstallStatus
+				}
+				return fmt.Sprintf(a.Tr("您可以一键从 GitHub 下载最新版 %s 核心，或在设置中指定本地路径。", "Download the latest %s release automatically or set a custom binary path in Settings."), a.CoreDisplayName())
+			})
+			components.AlertBanner(p, ts,
+				fmt.Sprintf(a.Tr("未找到 %s 核心二进制文件", "%s core binary not found"), coreName),
+				msg, p.WarningSurface, p.Warning.Alpha(0.35), p.WarningSurfaceForeground, false,
+				func() {
+					components.PrimaryActionButton(p, ts, icons.Download, a.Tr("下载核心", "Install Core")).
+						Disabled(live(a, func() bool { return a.InstallingCore })).
+						OnClick(a.Act(a.StartInstallCore))
+					components.ActionButton(p, ts, icons.Settings, a.Tr("前往设置", "Settings")).OnClick(a.Act(func() {
+						a.SetActivePage(app.PageSettings)
+					}))
+				},
+			)
+		case alertCoreError:
+			components.AlertBanner(p, ts,
+				fmt.Sprintf(a.Tr("%s 启动或运行出错", "%s core error"), coreName),
+				live(a, func() string { return a.CoreInfo.LastError }), p.DestructiveSurface, p.Destructive.Alpha(0.35), p.DestructiveSurfaceFg, true,
+				func() {
+					components.ActionButton(p, ts, icons.Play, a.Tr("重试启动", "Retry Start")).
+						Disabled(live(a, a.IsCoreBusy)).
+						OnClick(func() { go a.StartCore() })
+					components.ActionButton(p, ts, icons.Logs, a.Tr("查看日志", "Logs")).OnClick(a.Act(func() {
+						a.SetActivePage(app.PageLogs)
+					}))
+				},
+			)
+		}
+	})
+
+	if runtime.GOOS != "windows" {
+		ui.Show(live(a, func() bool { return !a.CoreInfo.IsElevated && a.SettingsData.TUNEnabled }), func() {
+			components.AlertBanner(p, ts,
+				a.Tr("TUN 模式需要更高权限", "TUN mode requires elevated privileges"),
+				a.Tr("请使用 Root 权限运行，或为代理核心授予 CAP_NET_ADMIN 能力以创建 TUN 虚拟网卡。", "Run with root privileges or grant CAP_NET_ADMIN to the core binary to create the TUN interface."),
+				p.WarningSurface, p.Warning.Alpha(0.35), p.WarningSurfaceForeground, false, nil,
+			)
+		})
 	}
 }
 
-func overviewHeroCard(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	running := a.CoreInfo.Status == model.CoreRunning
-	dot := p.ForegroundSubtlest
-	bg, fg := p.Tag, p.ForegroundSubtle
-	statusText := a.Tr("未运行", "Stopped")
+// coreStatusChip is how the status chip shows what the core is doing.
+func coreStatusChip(a *app.App, p theme.Palette) components.ChipLook {
+	look := components.ChipLook{Label: a.Tr("未运行", "Stopped"), Bg: p.Tag, Fg: p.ForegroundSubtle, Dot: p.ForegroundSubtlest}
 	if a.CoreRestarting {
-		dot, bg, fg = p.Warning, p.WarningSurface, p.WarningSurfaceForeground
-		statusText = a.Tr("重启中", "Restarting")
-	} else {
-		switch a.CoreInfo.Status {
-		case model.CoreRunning:
-			dot, bg, fg = p.Success, p.SuccessSurface, p.SuccessSurfaceForeground
-			if a.CoreInfo.External {
-				statusText = a.Tr("已接管", "Attached")
-			} else {
-				statusText = a.Tr("运行中", "Running")
-			}
-		case model.CoreStarting:
-			dot, bg, fg = p.Warning, p.WarningSurface, p.WarningSurfaceForeground
-			statusText = a.Tr("启动中", "Starting")
-		case model.CoreError:
-			dot, bg, fg = p.Destructive, p.DestructiveSurface, p.DestructiveSurfaceFg
-			statusText = a.Tr("异常", "Error")
-		}
+		return components.ChipLook{Label: a.Tr("重启中", "Restarting"), Bg: p.WarningSurface, Fg: p.WarningSurfaceForeground, Dot: p.Warning}
 	}
-
-	components.Card(c, p, func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, a.Tr("状态", "Status")).FontSize(s.SM).TextColor(p.ForegroundSubtle)
-			components.StatusChip(c, s, statusText, bg, fg, dot)
-			ui.Spacer(c)
-			coreLabel := a.CoreDisplayName()
-			if a.CoreInfo.Version != "" {
-				coreLabel += " v" + a.CoreInfo.Version
-			}
-			ui.Text(c, coreLabel).
-				FontSize(s.XS).Font(theme.MonoFont()).TextColor(p.ForegroundSubtlest).SingleLine()
-		})
-
-		ui.Spacer(c)
-		headline := a.ActivePrimaryNode()
-		if !running || headline == "--" {
-			if prof, ok := a.PM.ActiveProfile(); ok {
-				headline = prof.Name
-			} else {
-				headline = "Livery"
-			}
+	switch a.CoreInfo.Status {
+	case model.CoreRunning:
+		look = components.ChipLook{Label: a.Tr("运行中", "Running"), Bg: p.SuccessSurface, Fg: p.SuccessSurfaceForeground, Dot: p.Success}
+		if a.CoreInfo.External {
+			look.Label = a.Tr("已接管", "Attached")
 		}
-		ui.Text(c, headline).FontSize(s.XL + 2).FontWeight(600).TextColor(p.Foreground).SingleLine()
-
-		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("%s %s", a.Tr("运行时长", "Uptime"), components.FormatUptime(a.CoreStartedAt))).
-				FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtle).SingleLine()
-			ui.Text(c, fmt.Sprintf("%s %d", a.Tr("连接", "Conn"), len(a.Conns))).
-				FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtle).SingleLine()
-			ui.Text(c, fmt.Sprintf("127.0.0.1:%d", a.SettingsData.MixedPort)).
-				FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtle).SingleLine()
-		})
-	}).Padding(12, 14).Gap(8)
+	case model.CoreStarting:
+		look = components.ChipLook{Label: a.Tr("启动中", "Starting"), Bg: p.WarningSurface, Fg: p.WarningSurfaceForeground, Dot: p.Warning}
+	case model.CoreError:
+		look = components.ChipLook{Label: a.Tr("异常", "Error"), Bg: p.DestructiveSurface, Fg: p.DestructiveSurfaceFg, Dot: p.Destructive}
+	}
+	return look
 }
 
-func trafficMetricCard(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, title string, icon *ui.SVG, accent ui.Color, current, peak, total int64) {
-	components.Card(c, p, func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Icon(c, icon).FontSize(13).TextColor(accent)
-			ui.Text(c, title).FontSize(s.SM).TextColor(p.ForegroundSubtle).Grow(1).SingleLine()
-			ui.Text(c, a.Tr("峰值 ", "Peak ")+components.FormatRate(peak)).
-				FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtlest).SingleLine()
-		})
-		ui.Spacer(c)
-		ui.Text(c, components.FormatRate(current)).
-			FontSize(s.XL + 2).FontWeight(600).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.Foreground).SingleLine()
-		ui.Text(c, a.Tr("累计 ", "Total ")+components.FormatBytes(total)).
-			FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtlest).SingleLine()
-	}).Padding(12, 14).Gap(8)
+// heroHeadline is the overview's headline: the node traffic leaves through while the core runs,
+// else the active profile's name.
+func heroHeadline(a *app.App) string {
+	headline := a.ActivePrimaryNode()
+	if a.CoreInfo.Status != model.CoreRunning || headline == "--" {
+		if prof, ok := a.PM.ActiveProfile(); ok {
+			return prof.Name
+		}
+		return "Livery"
+	}
+	return headline
 }
 
-func overviewQuickControlsRow(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	ui.Grid(c).Shrink(0).ColumnTracks(ui.Fr(2).Min(280), ui.Fr(1).Min(150), ui.Fr(1).Min(150)).Gap(10).Children(func() {
-		components.Card(c, p, func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.Proxies).FontSize(14).TextColor(p.ForegroundSubtle)
-					ui.Text(c, a.Tr("出站模式", "Proxy Mode")).FontSize(s.SM).FontWeight(500).TextColor(p.ForegroundSubtle).SingleLine()
+// monoSmall is the look of the overview's small tabular figures.
+func monoSmall(p theme.Palette, ts theme.TypeScale) s.Attr {
+	return s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+}
+
+func overviewHeroCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	components.Card(p, func() {
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.Text(a.Tr("状态", "Status")).Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
+			components.LiveStatusChip(ts, live(a, func() components.ChipLook { return coreStatusChip(a, p) }))
+			ui.Spacer()
+			ui.Text(live(a, func() string {
+				label := a.CoreDisplayName()
+				if a.CoreInfo.Version != "" {
+					label += " v" + a.CoreInfo.Version
+				}
+				return label
+			})).Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtlest), s.SingleLine(true))
+		})
+
+		ui.Spacer()
+		ui.Text(live(a, func() string { return heroHeadline(a) })).
+			Style(s.FontSize(theme.Plus(ts.XL, 2)), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
+
+		ui.Row().Style(s.Gap(16)).Children(func() {
+			ui.Text(live(a, func() string {
+				return fmt.Sprintf("%s %s", a.Tr("运行时长", "Uptime"), components.FormatUptime(a.CoreStartedAt))
+			})).Style(monoSmall(p, ts))
+			ui.Text(live(a, func() string { return fmt.Sprintf("%s %d", a.Tr("连接", "Conn"), len(a.Conns)) })).Style(monoSmall(p, ts))
+			ui.Text(live(a, func() string { return fmt.Sprintf("127.0.0.1:%d", a.SettingsData.MixedPort) })).Style(monoSmall(p, ts))
+		})
+	}).Style(s.Padding(12, 14), s.Gap(8))
+}
+
+func trafficMetricCard(a *app.App, p theme.Palette, ts theme.TypeScale, title string, icon *ui.SVG, accent s.Color, figures func() (current, peak, total int64)) {
+	components.Card(p, func() {
+		ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Icon(icon).Style(s.FontSize(13), s.TextColor(accent))
+			ui.Text(title).Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle), s.Grow(1), s.SingleLine(true))
+			ui.Text(live(a, func() string {
+				_, peak, _ := figures()
+				return a.Tr("峰值 ", "Peak ") + components.FormatRate(peak)
+			})).Style(monoSmall(p, ts), s.TextColor(p.ForegroundSubtlest))
+		})
+		ui.Spacer()
+		ui.Text(live(a, func() string {
+			current, _, _ := figures()
+			return components.FormatRate(current)
+		})).Style(s.FontSize(theme.Plus(ts.XL, 2)), s.FontWeight(s.Semibold), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.Foreground), s.SingleLine(true))
+		ui.Text(live(a, func() string {
+			_, _, total := figures()
+			return a.Tr("累计 ", "Total ") + components.FormatBytes(total)
+		})).Style(monoSmall(p, ts), s.TextColor(p.ForegroundSubtlest))
+	}).Style(s.Padding(12, 14), s.Gap(8))
+}
+
+func overviewQuickControlsRow(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ui.Box().Style(s.NoShrink(true), s.Columns(wideFirstTracks), s.Gap(10)).Children(func() {
+		components.Card(p, func() {
+			ui.Row().Style(s.Gap(12)).Children(func() {
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					ui.Icon(icons.Proxies).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
+					ui.Text(a.Tr("出站模式", "Proxy Mode")).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 				})
 
-				components.SegmentedValue(c.Key("ov-mode-seg"), p, s, a.SettingsData.ProxyMode, []components.SegmentOption[model.ProxyMode]{
+				components.SegmentedValue(a, p, ts, live(a, func() model.ProxyMode { return a.SettingsData.ProxyMode }), []components.SegmentOption[model.ProxyMode]{
 					{Value: model.ModeRule, Label: a.Tr("规则", "Rule")},
 					{Value: model.ModeGlobal, Label: a.Tr("全局", "Global")},
 					{Value: model.ModeDirect, Label: a.Tr("直连", "Direct")},
-				}, a.SetProxyMode).FillEqually().Grow(1)
+				}, a.SetProxyMode).Key("ov-mode-seg").Style(components.EqualSegments(3))
 			})
-		}).Padding(12, 16)
+		}).Style(s.Padding(12, 16))
 
-		components.Card(c, p, func() {
-			sysOn := a.SettingsData.SystemProxyEnabled
-			sub := a.Tr("已关闭", "Disabled")
-			if sysOn {
-				sub = fmt.Sprintf(a.Tr("端口 %d", "Port %d"), a.SettingsData.MixedPort)
-			}
-			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Column(c).Grow(1).Gap(2).Children(func() {
-					ui.Text(c, a.Tr("系统代理", "System Proxy")).FontSize(s.Base).FontWeight(600).TextColor(p.Foreground).SingleLine()
-					ui.Text(c, sub).FontSize(s.XS).Font(theme.MonoFont()).TextColor(p.ForegroundSubtle).SingleLine()
-				})
-				if components.Toggle(c.Key("ov-sysproxy"), p, &sysOn).Label(a.Tr("系统代理", "System Proxy")).Changed() {
-					go a.SetSystemProxy(sysOn)
-				}
-			})
-		}).Padding(12, 16)
-
-		components.Card(c, p, func() {
-			tunOn := a.SettingsData.TUNEnabled
-			sub := a.Tr("已关闭", "Disabled")
-			if a.ServiceBusy {
-				sub = a.Tr("正在配置提权服务...", "Configuring Core Service...")
-			} else if tunOn {
-				sub = fmt.Sprintf("%s (%s)", a.SettingsData.TUNInterfaceName, a.SettingsData.TUNStack)
-			}
-			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Column(c).Grow(1).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, a.Tr("TUN 模式", "TUN Mode")).FontSize(s.Base).FontWeight(600).TextColor(p.Foreground).SingleLine()
-						if a.ServiceInfo.State == model.ServiceRunning {
-							components.TagChip(c, p, s, a.Tr("服务", "Service"))
-						} else if a.CoreInfo.IsElevated {
-							components.TagChip(c, p, s, a.Tr("管理员", "Admin"))
+		components.Card(p, func() {
+			sysOn := components.Mirror(a, func() bool { return a.SettingsData.SystemProxyEnabled })
+			ui.Row().Style(s.Gap(10)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+					ui.Text(a.Tr("系统代理", "System Proxy")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
+					ui.Text(live(a, func() string {
+						if a.SettingsData.SystemProxyEnabled {
+							return fmt.Sprintf(a.Tr("端口 %d", "Port %d"), a.SettingsData.MixedPort)
 						}
-					})
-					ui.Text(c, sub).FontSize(s.XS).Font(theme.MonoFont()).TextColor(p.ForegroundSubtle).SingleLine()
+						return a.Tr("已关闭", "Disabled")
+					})).Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 				})
-				if components.Toggle(c.Key("ov-tun"), p, &tunOn).Label(a.Tr("TUN 模式", "TUN Mode")).Disabled(a.ServiceBusy).Changed() {
-					a.SetTUNMode(tunOn)
-				}
+				components.Toggle(p, sysOn).Key("ov-sysproxy").Label(a.Tr("系统代理", "System Proxy")).OnChange(func() {
+					go a.SetSystemProxy(sysOn.Peek())
+				})
 			})
-		}).Padding(12, 16)
+		}).Style(s.Padding(12, 16))
+
+		components.Card(p, func() {
+			tunOn := components.Mirror(a, func() bool { return a.SettingsData.TUNEnabled })
+			ui.Row().Style(s.Gap(10)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Gap(6)).Children(func() {
+						ui.Text(a.Tr("TUN 模式", "TUN Mode")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
+						ui.DynamicOn(live(a, func() string {
+							switch {
+							case a.ServiceInfo.State == model.ServiceRunning:
+								return a.Tr("服务", "Service")
+							case a.CoreInfo.IsElevated:
+								return a.Tr("管理员", "Admin")
+							}
+							return ""
+						}), func(tag string) {
+							if tag != "" {
+								components.TagChip(p, ts, tag)
+							}
+						})
+					})
+					ui.Text(live(a, func() string {
+						switch {
+						case a.ServiceBusy:
+							return a.Tr("正在配置提权服务...", "Configuring Core Service...")
+						case a.SettingsData.TUNEnabled:
+							return fmt.Sprintf("%s (%s)", a.SettingsData.TUNInterfaceName, a.SettingsData.TUNStack)
+						}
+						return a.Tr("已关闭", "Disabled")
+					})).Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+				})
+				components.Toggle(p, tunOn).Key("ov-tun").Label(a.Tr("TUN 模式", "TUN Mode")).
+					Disabled(live(a, func() bool { return a.ServiceBusy })).
+					OnChange(a.Act(func() { a.SetTUNMode(tunOn.Peek()) }))
+			})
+		}).Style(s.Padding(12, 16))
 	})
 }
 
-func overviewInfoTrio(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	ui.Grid(c).Shrink(0).Columns(3).Gap(10).Children(func() {
+// activeProfileShown is what the active profile card shows of it.
+type activeProfileShown struct {
+	ok    bool
+	id    string
+	name  string
+	kind  string
+	url   string
+	usage model.SubscriptionInfo
+}
+
+func overviewInfoTrio(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ui.Box().Style(s.NoShrink(true), s.Columns(s.Repeat(3, s.Fr(1))), s.Gap(10)).Children(func() {
 		// 1. Local IP & LAN Proxy
-		components.Card(c, p, func() {
-			components.SectionHeader(c, p, s, a.Tr("内网 IP", "Local IP"), func() {
-				if components.ActionButton(c.Key("ov-check-quality"), p, s, icons.Zap, a.Tr("节点质量检测", "Check egress")).Disabled(a.CoreInfo.Status != model.CoreRunning || a.IsCoreBusy()).Clicked() {
-					a.ShowQualityModal = true
-					a.CheckQuality()
-				}
-				if components.IconActionButton(c, p, icons.Copy, a.Tr("复制内网 IP", "Copy Local IP")).Clicked() {
+		components.Card(p, func() {
+			components.SectionHeader(p, ts, a.Tr("内网 IP", "Local IP"), func() {
+				components.ActionButton(p, ts, icons.Zap, a.Tr("节点质量检测", "Check egress")).Key("ov-check-quality").
+					Disabled(live(a, func() bool { return a.CoreInfo.Status != model.CoreRunning || a.IsCoreBusy() })).
+					OnClick(a.Act(func() {
+						a.ShowQualityModal = true
+						a.CheckQuality()
+					}))
+				components.IconActionButton(p, icons.Copy, a.Tr("复制内网 IP", "Copy Local IP")).OnClick(a.Act(func() {
 					mygo.Clipboard.WriteText(a.LocalIP)
 					a.Notify(a.Tr("已复制 ", "Copied ") + a.LocalIP)
-				}
+				}))
 			})
-			ui.Text(c, a.LocalIP).FontSize(s.LG).FontWeight(600).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.Foreground).SingleLine()
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				lanOn := a.SettingsData.AllowLAN
-				lanText := a.Tr("局域网代理 · 已关闭", "LAN Proxy · Off")
-				if lanOn {
-					lanText = a.Tr("局域网代理 · 0.0.0.0", "LAN Proxy · 0.0.0.0")
-				}
-				ui.Text(c, lanText).FontSize(s.XS).TextColor(p.ForegroundSubtle).Grow(1).SingleLine()
-				if components.Toggle(c.Key("ov-allow-lan"), p, &lanOn).Label(a.Tr("局域网代理", "Allow LAN")).Disabled(a.ApplyingInbound).Changed() {
-					a.SettingsData.AllowLAN = lanOn
-					a.ApplyInbound("allow-lan")
-				}
+			ui.Text(live(a, func() string { return a.LocalIP })).
+				Style(s.FontSize(ts.LG), s.FontWeight(s.Semibold), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.Foreground), s.SingleLine(true))
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				lanOn := components.Mirror(a, func() bool { return a.SettingsData.AllowLAN })
+				ui.Text(live(a, func() string {
+					if a.SettingsData.AllowLAN {
+						return a.Tr("局域网代理 · 0.0.0.0", "LAN Proxy · 0.0.0.0")
+					}
+					return a.Tr("局域网代理 · 已关闭", "LAN Proxy · Off")
+				})).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.Grow(1), s.SingleLine(true))
+				components.Toggle(p, lanOn).Key("ov-allow-lan").Label(a.Tr("局域网代理", "Allow LAN")).
+					Disabled(live(a, func() bool { return a.ApplyingInbound })).
+					OnChange(a.Act(func() {
+						a.SettingsData.AllowLAN = lanOn.Peek()
+						a.ApplyInbound("allow-lan")
+					}))
 			})
-		}).Padding(12, 14).Gap(8)
+		}).Style(s.Padding(12, 14), s.Gap(8))
 
 		// 2. Active Profile
-		components.Card(c, p, func() {
-			prof, ok := a.PM.ActiveProfile()
-			components.SectionHeader(c, p, s, a.Tr("当前配置", "Active Profile"), func() {
-				ui.Row(c).Gap(6).Children(func() {
-					if ok && prof.Kind == "remote" {
-						if components.IconActionButton(c, p, icons.Refresh, a.Tr("更新订阅", "Update")).Clicked() {
-							a.RefreshProfileAsync(prof.ID)
-						}
-					}
-					if components.IconActionButton(c, p, icons.Profiles, a.Tr("管理配置", "Profiles")).Clicked() {
-						a.Page = app.PageProfiles
-					}
-				})
-			})
-			if ok {
-				ui.Text(c, prof.Name).FontSize(s.LG).FontWeight(600).TextColor(p.Foreground).SingleLine()
-				if prof.Usage.Total > 0 {
-					components.QuotaBar(c, p, s, prof.Usage, a.Tr("到期 ", "Expires "))
-				} else {
-					sub := a.Tr("本地配置文件", "Local profile")
-					if prof.Kind == "remote" {
-						sub = prof.URL
-					}
-					ui.Text(c, sub).FontSize(s.XS).TextColor(p.ForegroundSubtle).SingleLine()
+		components.Card(p, func() {
+			ui.DynamicOn(live(a, func() activeProfileShown {
+				prof, ok := a.PM.ActiveProfile()
+				if !ok {
+					return activeProfileShown{}
 				}
-			} else {
-				ui.Text(c, a.Tr("添加配置", "Add Profile")).FontSize(s.LG).FontWeight(600).TextColor(p.ForegroundSubtle)
-			}
-		}).Padding(12, 14).Gap(8)
+				return activeProfileShown{ok: true, id: prof.ID, name: prof.Name, kind: prof.Kind, url: prof.URL, usage: prof.Usage}
+			}), func(prof activeProfileShown) {
+				components.SectionHeader(p, ts, a.Tr("当前配置", "Active Profile"), func() {
+					ui.Row().Style(s.Gap(6)).Children(func() {
+						if prof.ok && prof.kind == "remote" {
+							components.IconActionButton(p, icons.Refresh, a.Tr("更新订阅", "Update")).OnClick(a.Act(func() {
+								a.RefreshProfileAsync(prof.id)
+							}))
+						}
+						components.IconActionButton(p, icons.Profiles, a.Tr("管理配置", "Profiles")).OnClick(a.Act(func() {
+							a.SetActivePage(app.PageProfiles)
+						}))
+					})
+				})
+				if !prof.ok {
+					ui.Text(a.Tr("添加配置", "Add Profile")).Style(s.FontSize(ts.LG), s.FontWeight(s.Semibold), s.TextColor(p.ForegroundSubtle))
+					return
+				}
+				ui.Text(prof.name).Style(s.FontSize(ts.LG), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
+				if prof.usage.Total > 0 {
+					components.QuotaBar(p, ts, prof.usage, a.Tr("到期 ", "Expires "))
+					return
+				}
+				sub := a.Tr("本地配置文件", "Local profile")
+				if prof.kind == "remote" {
+					sub = prof.url
+				}
+				ui.Text(sub).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+			})
+		}).Style(s.Padding(12, 14), s.Gap(8))
 
 		// 3. Memory Info
-		components.Card(c, p, func() {
-			components.SectionHeader(c, p, s, a.Tr("内存信息", "Memory"), func() {
-				components.TagChip(c, p, s, fmt.Sprintf("API :%d", a.SettingsData.ClashAPIPort))
+		components.Card(p, func() {
+			components.SectionHeader(p, ts, a.Tr("内存信息", "Memory"), func() {
+				components.TagChip(p, ts, live(a, func() string { return fmt.Sprintf("API :%d", a.SettingsData.ClashAPIPort) }))
 			})
-			totalMem := a.AppMemoryBytes + a.MemoryBytes
-			ui.Text(c, components.FormatBytes(totalMem)).
-				FontSize(s.LG).FontWeight(600).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.Foreground).SingleLine()
+			ui.Text(live(a, func() string { return components.FormatBytes(a.AppMemoryBytes + a.MemoryBytes) })).
+				Style(s.FontSize(ts.LG), s.FontWeight(s.Semibold), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.Foreground), s.SingleLine(true))
 
-			ratio := 0.0
-			if totalMem > 0 {
-				ratio = float64(a.AppMemoryBytes) / float64(totalMem)
-			}
-			ui.Progress(c, ratio).FillWidth().Height(5)
+			ui.ProgressBar(live(a, func() float64 {
+				if total := a.AppMemoryBytes + a.MemoryBytes; total > 0 {
+					return float64(a.AppMemoryBytes) / float64(total)
+				}
+				return 0
+			})).Style(s.Width(s.Fill), s.Height(5))
 
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.Tr("应用 ", "App ")+components.FormatBytes(a.AppMemoryBytes)).
-					FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtle).SingleLine()
-				ui.Text(c, a.Tr("核心 ", "Core ")+components.FormatBytes(a.MemoryBytes)).
-					FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtle).SingleLine()
+			ui.Row().Style(s.Gap(12)).Children(func() {
+				ui.Text(live(a, func() string { return a.Tr("应用 ", "App ") + components.FormatBytes(a.AppMemoryBytes) })).Style(monoSmall(p, ts))
+				ui.Text(live(a, func() string { return a.Tr("核心 ", "Core ") + components.FormatBytes(a.MemoryBytes) })).Style(monoSmall(p, ts))
 			})
-		}).Padding(12, 14).Gap(8)
+		}).Style(s.Padding(12, 14), s.Gap(8))
 	})
 }
 
@@ -316,103 +389,124 @@ const overviewMapMinWidth = 880
 // OverviewShowsMap reports whether the overview, in a window w DIPs wide, shows its exit map.
 func OverviewShowsMap(w float32) bool { return w >= overviewMapMinWidth }
 
-func overviewBottomRow(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	windowW, _ := c.Size()
-	withMap := OverviewShowsMap(windowW)
-	tracks := []ui.Track{ui.Fr(2).Min(320), ui.Fr(1).Min(240)}
-	if withMap {
-		tracks = []ui.Track{ui.Fr(1).Min(240), ui.Fr(1).Min(220), ui.Fr(1).Min(220)}
-	}
-	ui.Grid(c).Grow(1).MinHeight(0).ColumnTracks(tracks...).RowTracks(ui.Fr(1)).Gap(10).Children(func() {
-		components.Card(c, p, func() {
-			components.SectionHeader(c, p, s, a.Tr("实时流量趋势 (60s)", "Live Traffic (60s)"), func() {
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(8, 8).Radius(theme.RadiusFull).Background(p.ChartDown)
-						ui.Text(c, a.Tr("下行", "Down")).FontSize(s.XS).TextColor(p.ForegroundSubtle)
-					})
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(8, 8).Radius(theme.RadiusFull).Background(p.ChartUp)
-						ui.Text(c, a.Tr("上行", "Up")).FontSize(s.XS).TextColor(p.ForegroundSubtle)
-					})
+var (
+	bottomTracks        = s.Tracks(s.Fr(2).Min(320), s.Fr(1).Min(240))
+	bottomTracksWithMap = s.Tracks(s.Fr(1).Min(240), s.Fr(1).Min(220), s.Fr(1).Min(220))
+)
+
+// groupSummary is a proxy group as the overview lists it.
+type groupSummary struct {
+	name, now string
+}
+
+func overviewBottomRow(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	size := ui.Current().Size()
+	withMap := func() bool { return OverviewShowsMap(size.Get().Width) }
+	ui.Box().Style(
+		s.Grow(1),
+		s.MinHeight(0),
+		s.Columns(func() s.TrackList {
+			if withMap() {
+				return bottomTracksWithMap
+			}
+			return bottomTracks
+		}),
+		s.Rows(s.Tracks(s.Fr(1))),
+		s.Gap(10),
+	).Children(func() {
+		components.Card(p, func() {
+			components.SectionHeader(p, ts, a.Tr("实时流量趋势 (60s)", "Live Traffic (60s)"), func() {
+				ui.Row().Style(s.Gap(12)).Children(func() {
+					legend := func(color s.Color, label string) {
+						ui.Row().Style(s.Gap(5)).Children(func() {
+							ui.Box().Style(s.Width(8), s.Height(8), s.Radius(theme.RadiusFull), s.Background(color))
+							ui.Text(label).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle))
+						})
+					}
+					legend(p.ChartDown, a.Tr("下行", "Down"))
+					legend(p.ChartUp, a.Tr("上行", "Up"))
 				})
 			})
-			trafficChart(c, a, p, s)
-		}).Fill().MinHeight(0).Padding(12, 14).Gap(8)
+			trafficChart(a, p, ts)
+		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(12, 14), s.Gap(8))
 
-		if withMap {
-			overviewExitMapCard(c, a, p, s)
-		}
+		ui.Show(withMap, func() {
+			overviewExitMapCard(a, p, ts)
+		})
 
-		components.Card(c, p, func() {
-			components.SectionHeader(c, p, s, a.Tr("策略组", "Proxy Groups"), func() {
-				if components.ActionButton(c, p, s, icons.Proxies, a.Tr("切换节点", "Proxies")).Clicked() {
-					a.Page = app.PageProxies
-				}
+		components.Card(p, func() {
+			components.SectionHeader(p, ts, a.Tr("策略组", "Proxy Groups"), func() {
+				components.ActionButton(p, ts, icons.Proxies, a.Tr("切换节点", "Proxies")).OnClick(a.Act(func() {
+					a.SetActivePage(app.PageProxies)
+				}))
 			})
 
-			groups := a.OrderedGroups()
-			if a.CoreInfo.Status != model.CoreRunning || len(groups) == 0 {
-				components.EmptyState(c, p, s, icons.Layers,
+			groups := live(a, func() []groupSummary {
+				if a.CoreInfo.Status != model.CoreRunning {
+					return nil
+				}
+				groups := a.OrderedGroups()
+				out := make([]groupSummary, 0, min(len(groups), 6))
+				for _, g := range groups[:min(len(groups), 6)] {
+					out = append(out, groupSummary{g.Name, g.Now})
+				}
+				return out
+			})
+			ui.Show(func() bool { return len(groups()) == 0 }, func() {
+				components.EmptyState(p, ts, icons.Layers,
 					a.Tr("暂无策略组", "No proxy groups"),
 					a.Tr("启动核心后显示当前策略组节点", "Start the core to view active groups"),
 					nil)
-				return
-			}
-
-			ui.Column(c).Grow(1).MinHeight(0).Gap(6).Clip().Children(func() {
-				limit := min(len(groups), 6)
-				for _, g := range groups[:limit] {
-					grp := g
-					row := ui.ButtonBase(c.Key("ov-grp-"+grp.Name)).
-						Row().
-						Padding(7, 10).
-						Gap(8).
-						Radius(theme.RadiusLG).
-						Background(p.Surface).
-						Border(1, p.Border).
-						AlignItems(ui.Center).
-						Label(grp.Name).
-						Cursor(ui.CursorPointer)
-					if row.Hovered() {
-						row.Background(p.SurfaceHover).BorderColor(p.BorderHover)
-					}
-					row.OnClick(func() { a.OpenGroup(grp.Name) })
-					row.Children(func() {
-						ui.Text(c, grp.Name).FontSize(s.SM).FontWeight(500).TextColor(p.Foreground).Grow(1).SingleLine()
-						if grp.Now != "" {
-							ui.Text(c, grp.Now).FontSize(s.XS).Font(theme.MonoFont()).TextColor(p.IconBlue).SingleLine()
-						}
+			}, func() {
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(6), s.Overflow(s.Clip)).Children(func() {
+					ui.For(groups, func(g groupSummary) string { return g.name }, func(g groupSummary) {
+						ui.ButtonBase().Key("ov-grp-"+g.name).Style(
+							s.Padding(7, 10),
+							s.Gap(8),
+							s.Justify(s.Start),
+							s.Radius(theme.RadiusLG),
+							s.Background(p.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(p.Border),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+						).Label(g.name).OnClick(a.Act(func() { a.OpenGroup(g.name) })).Children(func() {
+							ui.Text(g.name).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+							if g.now != "" {
+								ui.Text(g.now).Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.IconBlue), s.SingleLine(true))
+							}
+						})
 					})
-				}
+				})
 			})
-		}).Fill().MinHeight(0).Padding(12, 14).Gap(8)
+		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(12, 14), s.Gap(8))
 	})
 }
 
-func trafficChart(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	n := len(a.TrafficHistory)
+// trafficSeries is the traffic chart's data: its scale's ticks and each sample's place on it.
+type trafficSeries struct {
+	ticks          []chart.Tick
+	xs, down, up   []float32
+	hasDown, hasUp bool
+}
+
+func trafficSeriesOf(history []model.TrafficSample) trafficSeries {
+	n := len(history)
 	if n < 2 {
-		return
+		return trafficSeries{}
 	}
 	maxVal := 1024.0
-	hasDown := false
-	hasUp := false
-	for _, sample := range a.TrafficHistory {
+	var out trafficSeries
+	for _, sample := range history {
 		if sample.Down > 0 {
-			hasDown = true
-			if float64(sample.Down) > maxVal {
-				maxVal = float64(sample.Down)
-			}
+			out.hasDown = true
+			maxVal = max(maxVal, float64(sample.Down))
 		}
 		if sample.Up > 0 {
-			hasUp = true
-			if float64(sample.Up) > maxVal {
-				maxVal = float64(sample.Up)
-			}
+			out.hasUp = true
+			maxVal = max(maxVal, float64(sample.Up))
 		}
 	}
-
 	x := chart.NewLinear(0, float64(n-1))
 	y := chart.NewLinear(0, maxVal*1.15).Nice(4)
 	y.Format = func(v float64) string {
@@ -421,50 +515,84 @@ func trafficChart(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale)
 		}
 		return components.FormatRate(int64(v))
 	}
-
-	yt := y.Ticks(4)
-	if cap(a.ChartXs) < n {
-		a.ChartXs = make([]float32, n)
-		a.ChartYsDown = make([]float32, n)
-		a.ChartYsUp = make([]float32, n)
+	out.ticks = y.Ticks(4)
+	out.xs, out.down, out.up = make([]float32, n), make([]float32, n), make([]float32, n)
+	for i, sample := range history {
+		out.xs[i] = x.At(float64(i))
+		out.down[i] = y.At(float64(sample.Down))
+		out.up[i] = y.At(float64(sample.Up))
 	}
-	xs := a.ChartXs[:n]
-	ysDown := a.ChartYsDown[:n]
-	ysUp := a.ChartYsUp[:n]
-	for i, sample := range a.TrafficHistory {
-		xs[i] = x.At(float64(i))
-		ysDown[i] = y.At(float64(sample.Down))
-		ysUp[i] = y.At(float64(sample.Up))
-	}
+	return out
+}
 
+// latestSample tells the traffic history apart from the one before: how many samples it holds and
+// when the last was taken. Samples are only ever appended.
+type latestSample struct {
+	n  int
+	at time.Time
+}
+
+func trafficChart(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	// The chart follows new samples, not every change of the App.
+	latest := ui.NewMemo(live(a, func() latestSample {
+		h := a.TrafficHistory
+		if len(h) == 0 {
+			return latestSample{}
+		}
+		return latestSample{len(h), h[len(h)-1].Timestamp}
+	}))
+	series := ui.NewMemoFunc(func() trafficSeries {
+		latest.Get()
+		return trafficSeriesOf(a.TrafficHistory)
+	}, nil)
 	axisLabel := func(_ chart.Side, tick chart.Tick) {
-		ui.Text(c, tick.Label).NoWrap().FontSize(s.XS).Font(theme.MonoFont()).TextColor(p.ForegroundSubtlest)
+		ui.Text(tick.Label).Style(s.NoWrap(true), s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtlest))
 	}
-
-	chart.Plot(c, chart.Axes{Left: yt, Label: axisLabel}, func(area ui.Element) {
+	axes := chart.Axes{
+		Ticks: func(side chart.Side) []chart.Tick {
+			if side == chart.Left {
+				return series.Get().ticks
+			}
+			return nil
+		},
+		Label: axisLabel,
+		Gap:   8,
+	}
+	chart.Plot(axes, func(area ui.Element) {
 		area.Draw(func(painter *ui.Painter, r ui.Rect) {
-			for _, tick := range yt {
+			d := series.Peek()
+			if len(d.xs) < 2 {
+				return
+			}
+			t := painter.Theme()
+			border, down, up := t.Resolve(p.Border), t.Resolve(p.ChartDown), t.Resolve(p.ChartUp)
+			for _, tick := range d.ticks {
 				yPos := chart.Y(r, tick.At)
-				painter.Line(r.X, yPos, r.X+r.W, yPos, 1, p.Border)
+				painter.Line(r.X, yPos, r.X+r.W, yPos, 1, border)
 			}
 			// Render curves with GPU-native StrokePolyline + FillGradient strips instead of
 			// CPU-rasterized FillPath/StrokePath so MyGo's MaskAtlas never grows on chart frames.
-			a.ChartPtsDown = sampleMonotoneSeries(a.ChartPtsDown, &a.ChartSlopes, r, xs, ysDown, hasDown)
-			if hasDown {
-				fillChartAreaStrips(painter, r, a.ChartPtsDown, p.ChartDown, 0.16)
+			a.ChartPtsDown = sampleMonotoneSeries(a.ChartPtsDown, &a.ChartSlopes, r, d.xs, d.down, d.hasDown)
+			if d.hasDown {
+				fillChartAreaStrips(painter, r, a.ChartPtsDown, down, 0.16)
 			}
-			painter.StrokePolyline(a.ChartPtsDown, 2, opaqueColor(p.ChartDown))
+			painter.StrokePolyline(a.ChartPtsDown, 2, opaqueColor(down))
 
-			a.ChartPtsUp = sampleMonotoneSeries(a.ChartPtsUp, &a.ChartSlopes, r, xs, ysUp, hasUp)
-			if hasUp {
-				fillChartAreaStrips(painter, r, a.ChartPtsUp, p.ChartUp, 0.12)
+			a.ChartPtsUp = sampleMonotoneSeries(a.ChartPtsUp, &a.ChartSlopes, r, d.xs, d.up, d.hasUp)
+			if d.hasUp {
+				fillChartAreaStrips(painter, r, a.ChartPtsUp, up, 0.12)
 			}
-			painter.StrokePolyline(a.ChartPtsUp, 1.8, opaqueColor(p.ChartUp))
+			painter.StrokePolyline(a.ChartPtsUp, 1.8, opaqueColor(up))
 		})
-	}).Label(a.Tr("流量图表", "Traffic chart")).Grow(1).MinHeight(100).GapX(8).GapY(4)
+		// Draw follows no signal: paint the chart again as its data changes.
+		ui.Effect(func() {
+			series.Get()
+			area.Repaint()
+		})
+	}).Label(a.Tr("流量图表", "Traffic chart")).Style(s.Grow(1), s.MinHeight(100))
 }
 
-func opaqueColor(c ui.Color) ui.Color {
+func opaqueColor(c s.Color) s.Color {
 	c.A = 255
 	return c
 }
@@ -573,7 +701,7 @@ func abs32(v float32) float32 {
 
 // fillChartAreaStrips renders a soft vertical gradient beneath non-zero curve segments using
 // GPU-native FillGradient rectangles (zero MaskAtlas allocation).
-func fillChartAreaStrips(painter *ui.Painter, r ui.Rect, pts [][2]float32, col ui.Color, topAlpha float32) {
+func fillChartAreaStrips(painter *ui.Painter, r ui.Rect, pts [][2]float32, col s.Color, topAlpha float32) {
 	if len(pts) < 2 {
 		return
 	}

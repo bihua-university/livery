@@ -128,8 +128,8 @@ type ExitMapView struct {
 	// this device and the exits before it is shaped for the canvas that draws it.
 	Camera  geo.Camera
 	Content geo.Viewport
-	// Canvas is the map's element, whose committed box input is measured against.
-	Canvas ui.Handle
+	// Canvas is the map's element, whose box input is measured against.
+	Canvas ui.Element
 	// Moved says the pointer moved Camera since the last frame: the map follows at once
 	// instead of easing.
 	Moved bool
@@ -460,6 +460,7 @@ func (a *App) releaseExitMap() {
 	a.exitSeenAt = time.Time{}
 	a.exitRev++
 	a.Map.ArcPoints, a.Map.LandDots, a.Map.arcs = nil, nil, nil
+	a.Map.Canvas = ui.Element{}
 	geo.Forget()
 	a.exitNet.Close()
 	a.Map.Pressed, a.Map.Dragging, a.Map.Moved = false, false, false

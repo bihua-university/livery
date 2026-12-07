@@ -10,7 +10,6 @@ import (
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
-	"github.com/bihua-university/livery/internal/theme"
 )
 
 func TestSettingsSoftwareUpdatesSection(t *testing.T) {
@@ -47,15 +46,11 @@ func TestSettingsSoftwareUpdatesSection(t *testing.T) {
 		},
 	})
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := theme.Light()
-		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
-		Settings(c, a, p, theme.Scale(14))
-	}, 960, 900)
+	tester := pageTester(a, Settings, 960, 900)
 
 	// Scroll down to reveal the Software Updates section.
-	tester.Scroll(480, 450, 0, 1200)
-	tester.Scroll(480, 450, 0, 1200)
+	tester.Scroll(ui.Point{X: 480, Y: 450}, 0, 1200)
+	tester.Scroll(ui.Point{X: 480, Y: 450}, 0, 1200)
 
 	if !tester.HasText("应用更新") {
 		t.Fatalf("expected 应用更新 heading, texts: %v", tester.Texts())
@@ -101,9 +96,7 @@ func TestSettingsCloseConnectionsOnSwitch(t *testing.T) {
 	}
 	a := app.New(pm, core.NewManager(dir, dir, nil, nil))
 	t.Cleanup(a.Shutdown)
-	tester := ui.NewTester(func(c *ui.Context) {
-		Settings(c, a, theme.Light(), theme.Scale(14))
-	}, 960, 900)
+	tester := pageTester(a, Settings, 960, 900)
 	if a.SettingsData.CloseConnectionsOnSwitch {
 		t.Fatal("disconnect on node change should be opt-in")
 	}
@@ -133,16 +126,12 @@ func TestSettingsTUNBypassPrivateRouteCheckbox(t *testing.T) {
 		t.Fatal("expected TUNBypassPrivateRoute default true")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := theme.Light()
-		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
-		Settings(c, a, p, theme.Scale(14))
-	}, 960, 900)
+	tester := pageTester(a, Settings, 960, 900)
 
 	if !tester.HasText("绕过私有路由") {
 		t.Fatalf("expected 绕过私有路由 checkbox, texts: %v", tester.Texts())
 	}
-	tester.Scroll(480, 450, 0, 520)
+	scrollToShow(t, tester, ui.Point{X: 480, Y: 450}, 900, "绕过私有路由")
 	if err := tester.Click("绕过私有路由"); err != nil {
 		t.Fatalf("Click(绕过私有路由): %v", err)
 	}
@@ -161,15 +150,11 @@ func TestSettingsSegmentedControls(t *testing.T) {
 	a := app.New(pm, cm)
 	t.Cleanup(a.Shutdown)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := theme.Light()
-		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
-		Settings(c, a, p, theme.Scale(14))
-	}, 960, 900)
+	tester := pageTester(a, Settings, 960, 900)
 
 	// Scroll to Appearance section and switch ThemeMode and CloseAction via SegmentedValue.
-	tester.Scroll(480, 450, 0, 1000)
-	tester.Scroll(480, 450, 0, 600)
+	tester.Scroll(ui.Point{X: 480, Y: 450}, 0, 1000)
+	tester.Scroll(ui.Point{X: 480, Y: 450}, 0, 600)
 
 	if err := tester.Click("深色"); err != nil {
 		t.Fatalf("Click(深色): %v", err)
@@ -197,11 +182,7 @@ func TestSettingsCoreServiceControlsRenderByState(t *testing.T) {
 	t.Cleanup(a.Shutdown)
 
 	a.ServiceInfo = model.ServiceInfo{State: model.ServiceNotInstalled, BundledFound: true}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := theme.Light()
-		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
-		Settings(c, a, p, theme.Scale(14))
-	}, 960, 900)
+	tester := pageTester(a, Settings, 960, 900)
 	if !tester.HasText("提权服务") || !tester.HasText("安装服务") {
 		t.Fatalf("expected Core Service install button, texts: %v", tester.Texts())
 	}
@@ -213,11 +194,7 @@ func TestSettingsCoreServiceControlsRenderByState(t *testing.T) {
 		BundledVersion:  "0.1.4",
 		UpdateAvailable: true,
 	}
-	tester2 := ui.NewTester(func(c *ui.Context) {
-		p := theme.Light()
-		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
-		Settings(c, a, p, theme.Scale(14))
-	}, 960, 900)
+	tester2 := pageTester(a, Settings, 960, 900)
 	if !tester2.HasText("可更新") || !tester2.HasText("更新服务") || !tester2.HasText("卸载服务") {
 		t.Fatalf("expected Core Service update & uninstall buttons, texts: %v", tester2.Texts())
 	}
@@ -237,12 +214,8 @@ func TestSettingsGeoSourceSelection(t *testing.T) {
 		t.Fatalf("expected default GeoSource cn, got %q", a.SettingsData.GeoSource)
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := theme.Light()
-		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
-		Settings(c, a, p, theme.Scale(14))
-	}, 960, 900)
-	tester.Scroll(480, 450, 0, 820)
+	tester := pageTester(a, Settings, 960, 900)
+	scrollToShow(t, tester, ui.Point{X: 480, Y: 450}, 900, "GitHub 直连")
 	if !tester.HasText("数据库下载源") {
 		t.Fatalf("expected 数据库下载源 setting row, texts: %v", tester.Texts())
 	}

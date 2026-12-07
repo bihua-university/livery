@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
@@ -41,13 +42,34 @@ func sourcedRoutes(t *testing.T) []app.ExitRoute {
 
 // rowsTester shows the exit list's rows for routes.
 func rowsTester(a *app.App, routes []app.ExitRoute) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(292).Gap(6).Children(func() {
+	return pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		ui.Column().Style(s.Width(292), s.Gap(6)).Children(func() {
 			for i, r := range routes {
-				exitMapRow(c, a, theme.Light(), theme.Scale(14), i, r)
+				node, ok := a.Nodes[r.Node]
+				if !ok {
+					node.Delay = -1
+				}
+				exitMapRow(a, p, ts, exitRow{i, r, node.Delay, node.Testing})
 			}
 		})
 	}, 400, 500)
+}
+
+// fixedRoutes is a memo of routes that do not change, as the map takes them.
+func fixedRoutes(routes []app.ExitRoute) *ui.Memo[[]app.ExitRoute] {
+	return ui.NewMemoFunc(func() []app.ExitRoute { return routes }, nil)
+}
+
+// canvasTester shows the map of routes alone, 600 by 360 DIPs, and returns the scene it paints.
+func canvasTester(a *app.App, routes []app.ExitRoute, compact bool) (*ui.Tester, *exitMapScene) {
+	var sc *exitMapScene
+	tester := pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		ui.Box().Style(s.Width(600), s.Height(360)).Children(func() {
+			camera := ui.NewSignal(uint64(0))
+			sc = exitMapCanvas(a, p, ts, "test-map", fixedRoutes(routes), p.Card, compact, camera, func() { camera.Set(camera.Peek() + 1) })
+		})
+	}, 600, 360)
+	return tester, sc
 }
 
 func TestExitRowsSayHowEachExitWasPlaced(t *testing.T) {
@@ -85,12 +107,7 @@ func TestExitTooltipGivesTheMeasuredAddressAndItsNetwork(t *testing.T) {
 func TestExitMapDrawsMeasuredExitsSolidAndNamedOnesAsRings(t *testing.T) {
 	a := exitMapApp(t)
 	routes := sourcedRoutes(t)[1:3] // Dallas, measured; Singapore, by name
-	var sc *exitMapScene
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Size(600, 360).Children(func() {
-			sc = exitMapCanvas(c, "test-map", a, theme.Light(), theme.Scale(14), routes, theme.Light().Card, true)
-		})
-	}, 600, 360)
+	tester, sc := canvasTester(a, routes, true)
 	img := tester.Image()
 	if len(sc.marks) != 2 {
 		t.Fatalf("marks = %+v, want one for each exit", sc.marks)
@@ -98,7 +115,7 @@ func TestExitMapDrawsMeasuredExitsSolidAndNamedOnesAsRings(t *testing.T) {
 	ground := theme.Light().Card
 	for _, mark := range sc.marks {
 		px := img.RGBAAt(int(mark.x), int(mark.y))
-		center := ui.RGBA(px.R, px.G, px.B, 1)
+		center := s.RGBA(px.R, px.G, px.B, 1)
 		solid := center != ground
 		if solid != mark.measured {
 			t.Errorf("mark %q at (%.0f, %.0f): center %v, measured %v", mark.name, mark.x, mark.y, px, mark.measured)
@@ -121,12 +138,7 @@ func TestExitMapDrawsExitsItCannotPlaceToASpotOfTheirOwn(t *testing.T) {
 		{[]app.ExitRoute{routes[0], unknown}, "位置未知"},
 		{[]app.ExitRoute{routes[0], locating}, "定位中"},
 	} {
-		var sc *exitMapScene
-		tester := ui.NewTester(func(c *ui.Context) {
-			ui.Box(c).Size(600, 360).Children(func() {
-				sc = exitMapCanvas(c, "test-map", a, theme.Light(), theme.Scale(14), tc.routes, theme.Light().Card, false)
-			})
-		}, 600, 360)
+		tester, sc := canvasTester(a, tc.routes, false)
 		tester.Advance(2e9)
 		var spot *exitMark
 		for i := range sc.marks {
@@ -183,8 +195,8 @@ func TestExitListOffersTheASNDatabaseOnlyWhenItWouldName(t *testing.T) {
 
 	routes := sourcedRoutes(t)
 	list := func() *ui.Tester {
-		return ui.NewTester(func(c *ui.Context) {
-			exitMapList(c, a, theme.Light(), theme.Scale(14), routes)
+		return pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+			exitMapList(a, p, ts, fixedRoutes(routes))
 		}, 320, 640)
 	}
 	if list().HasText("显示出口所属网络") {

@@ -28,11 +28,18 @@ Guidance for coding agents working in **Livery** (`github.com/bihua-university/l
 
 Note: `automation_e2e.go` (`//go:build e2e`) enables `github.com/egoist/mygo/plugins/automation` exclusively for `-tags e2e` test builds and is excluded from normal/release builds. E2E launches accept `LIVERY_DATA_DIR` and `MYGO_AUTOMATION` for isolated UI testing.
 
+On a Linux desktop, run E2E off-screen so test windows neither disturb the user nor lose focus to them (MyGo treats a blurred, occluded window as hidden, and Livery then releases its live data). GTK must be kept off the session's Wayland socket explicitly:
+```sh
+rt=$(mktemp -d); chmod 700 "$rt"
+env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS GDK_BACKEND=x11 XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$rt" \
+  dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" env CGO_ENABLED=0 go test ./...
+```
+
 ## Architecture & Directory Layout
 
-- `main.go`: App entry point. Sets `debug.SetGCPercent(25)`, acquires single-instance lock, initializes `profile.Manager`, `core.Manager`, `app.App`, and the native MyGo OTA updater (`plugins/updater/native`), configures main window / system tray / global shortcut (`CmdOrCtrl+Shift+M`), and manages minimize-to-tray behavior.
+- `main.go`: App entry point. Sets `debug.SetGCPercent(25)`, acquires single-instance lock, initializes `profile.Manager`, `core.Manager`, `app.App`, and the MyGo OTA updater with its native window (`plugins/updater`), configures main window / system tray / global shortcut (`CmdOrCtrl+Shift+M`), and manages minimize-to-tray behavior.
 - `mygo.json`: MyGo app manifest (`name: "Livery"`, `slug: "livery"`, `identifier: "io.github.bihua-university.livery"`, `out: "build"`, signed GitHub OTA `updates`). Signed release uploads (`go tool mygo build -upload`) require `MYGO_UPDATER_PRIVATE_KEY`.
-- `internal/app/`: Central controller (`app.go`). Coordinates core lifecycle, Clash API polling, live traffic history, lazy/released state when hidden or switching away from `Logs`/`Rules`/editor modals, and marshals state updates back to the UI thread via `Window.Update`.
+- `internal/app/`: Central controller (`app.go`). Coordinates core lifecycle, Clash API polling, live traffic history, lazy/released state when hidden or switching away from `Logs`/`Rules`/editor modals, and marshals state updates back to the UI thread via `UpdateUI` (`Window.Update`). `uistate.go` bridges its plain fields to MyGo 1.0's signals (see below).
 - `internal/core/`: Core subprocess supervisor (`manager.go`, `process_windows.go`, `process_other.go`), core binary downloader (`installer.go`), and GeoIP/GeoSite/ruleset downloader (`geodata.go`).
 - `internal/profile/`: Persistent settings & profile storage (`manager.go`), runtime config compiler (`compiler.go`), and subscription/share-link converter (`converter.go`).
 - `internal/clashapi/`: REST and streaming client for the local Clash/Mihomo controller API.
@@ -40,20 +47,22 @@ Note: `automation_e2e.go` (`//go:build e2e`) enables `github.com/egoist/mygo/plu
 - `internal/applog/`: Disk-backed log ring/store (`store.go`) to keep memory footprint low.
 - `internal/model/`: Shared domain structs, enums, and default settings (`types.go`).
 - `internal/theme/`, `internal/icons/`: Light/dark color palettes, typography scaling, and vector/tray icons.
-- `internal/ui/`: MyGo UI layer:
-  - `shell.go`: Main window frame, sidebar navigation, titlebar, and page routing.
-  - `components/`: Reusable UI primitives (`card.go`, `buttons.go`, `badges.go`, `inputs.go`, `sliding.go`, `format.go`).
-  - `pages/`: Feature views (`overview.go`, `proxies.go`, `profiles.go`, `connections.go`, `rules.go`, `logs.go`, `settings.go`, `modals.go`).
+- `internal/ui/`: MyGo 1.0 UI layer (retained, signal-based):
+  - `shell.go`: Main window frame, sidebar navigation, titlebar, page routing, and the watches that load/release App data for what the window shows.
+  - `components/`: Reusable UI primitives (`card.go`, `buttons.go`, `badges.go`, `inputs.go`, `sliding.go`, `settings.go`, `format.go`) and the App-state helpers in `bind.go`.
+  - `pages/`: Feature views (`overview.go`, `proxies.go`, `exitmap.go`, `profiles.go`, `connections.go`, `rules.go`, `logs.go`, `settings.go`, `modals.go`).
 - `.github/workflows/release.yml`: Tag-triggered (`v*`) release workflow building Windows (`amd64`/`arm64`) and Linux (`amd64`/`arm64`) artifacts matching `mygo.json`'s `version`.
 
 ## MyGo UI & Concurrency Conventions
 
-Detailed rules live in `.agents/skills/mygo-maintenance/SKILL.md` (read it before major UI edits or `mygo` upgrades), and interactive E2E driving instructions live in `.agents/skills/mygo-automation/SKILL.md`:
+Livery uses MyGo 1.0 (`github.com/egoist/mygo` v1.0.0-beta). Generic rules live in `.agents/skills/mygo-maintenance/SKILL.md` (read it before major UI edits or `mygo` upgrades); interactive E2E driving instructions live in `.agents/skills/mygo-automation/SKILL.md`. Views run **once**; what changes is bound to signals.
 
-- **Context & Element lifetimes:** Never store `*ui.Context` or `ui.Element` across build passes or capture them in goroutines. Store `ui.Handle` (`.Bind(&handle)`) and persistent model data; use `c.Services()` or `win.Update(...)` for async callbacks.
-- **Stable keys:** Assign unique `c.Key(...)` before constructing stateful/animated widgets and list items so collapse/expand animations and list scroll states remain stable across rebuilds.
-- **Threading & I/O:** Keep network calls, subprocess start/stop/restart, and disk I/O off the UI thread; guard against concurrent restarts/port conflicts in `core.Manager` and `app.App`, and publish results asynchronously via `Window.Update`.
-- **Verification before finishing:** Always run `go tool mygo vet .` and `CGO_ENABLED=0 go test ./...` (or `-short` in headless environments) after code changes.
+- **App state bridge:** `app.App` keeps its state in plain fields, written on the main thread. One signal counts their changes (`internal/app/uistate.go`): bindings, memos, `ui.Show`/`ui.For`/`ui.DynamicOn` keys and watches call `a.Track()` (or `pages.live` / `components.Live`) before reading App fields; whatever writes them calls `a.Touch()` afterwards. `UpdateUI` touches after its callback, and view handlers use `a.Act(fn)`. A field read in a view body without a binding never updates.
+- **Editing App fields:** widgets take signals. Use `components.Field(a, &a.X)` (signal plus the commit to give `OnChange` first, so later `OnChange` handlers read the new field) or `components.Mirror(a, get)` for a value the App sets itself (a switch whose action may fail). Prefer the helpers (`TextField`, `Checkbox`, `LabeledInput`, `SettingToggleItem`, `SegmentedValue`, `ModalShell`) that wire this.
+- **Structure:** use `ui.Show`, `ui.For` (comparable or DeepEqual-able row models keyed by IDs) and `ui.DynamicOn` with a small comparable key; never `ui.Dynamic` over `a.Track()`, which would remake its subtree on every change. The shell remakes the UI when the language changes, so `a.Tr(...)` in a body is fine.
+- **Colors and type:** `theme.Colors()` is a `style.LightDark` palette that follows the window's appearance; `theme.TypeScale` sizes are functions bound to the UI font size. In `Draw` callbacks resolve themed colors with `pt.Theme().Resolve(c)` before `Mix`/`Over` (each mix of LightDark colors makes a new pair, and a program has 224); never mix them per frame.
+- **Threading & I/O:** keep network calls, subprocess start/stop/restart, and disk I/O off the UI thread; guard against concurrent restarts/port conflicts in `core.Manager` and `app.App`, and publish results via `a.UpdateUI`. Never call `ui.Current()` or set a signal from a goroutine.
+- **Verification before finishing:** always run `go tool mygo vet .` and `CGO_ENABLED=0 go test ./...` (or `-short` in headless environments) after code changes. UI tests should end with no `Untracked()`, `OwnedWrites()` or `StaticEffects()` (see `pages/helpers_test.go`).
 
 ## Language & Commit Conventions
 

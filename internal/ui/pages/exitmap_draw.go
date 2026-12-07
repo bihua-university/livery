@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
@@ -30,10 +31,10 @@ const (
 	exitFlowRate    = 30                      // frames a second the moving dots are painted at
 )
 
-// exitMapScene is what the exit map paints, settled while the view is built so that painting only
-// draws. What changes between builds (the window, the camera, where an arc ends and how heavy it
-// is) is held as glides: painting asks each where it is at the frame's time, so the map eases in
-// frames that only paint again, without the view being built for it.
+// exitMapScene is what the exit map paints, settled as what it shows changes so that painting only
+// draws. What changes between settlings (the window, the camera, where an arc ends and how heavy
+// it is) is held as glides: painting asks each where it is at the frame's time, so the map eases
+// in frames that only paint again.
 //
 // The map is painted in three layers, each an element's Draw: the land, the arcs with what
 // flows along them, and the marks with their names. A frame that only paints again runs just
@@ -42,8 +43,9 @@ const (
 type exitMapScene struct {
 	palette theme.Palette
 	// ground is the color the map is drawn on. Lines are drawn opaque, mixed towards it rather
-	// than translucent, which keeps them on the GPU's fast path.
-	ground ui.Color
+	// than translucent, which keeps them on the GPU's fast path. It and the arcs' colors follow
+	// the theme: painting resolves them to the theme's before it mixes them.
+	ground s.Color
 
 	// window is the window around this device and the exits, before it is shaped for the
 	// canvas (west, east, south, north), and zoom, dlon and dlat how the user moved from it.
@@ -59,8 +61,8 @@ type exitMapScene struct {
 	// compact is the overview's small map: nothing moves, and only the leading exit is named.
 	compact  bool
 	nameSize float32
-	// avoid are boxes laid over the map that names keep clear of.
-	avoid []ui.Rect
+	// avoid returns the boxes laid over the map that names keep clear of, as last laid out.
+	avoid func() []ui.Rect
 
 	points *[][2]float32
 	dots   *[]ui.Glyph
@@ -104,7 +106,7 @@ type exitArc struct {
 	// Where it ends (Lat, Lon), its weight (Width), how lit it is (Glow: 0 unused to 1 with
 	// connections open), and how visible the dot moving along it is (Flow: 1 while bytes move).
 	app.ExitArcMotion
-	color    ui.Color
+	color    s.Color
 	name     string
 	phase    float32 // where its moving dot is in the cycle, so that arcs do not pulse as one
 	lead     bool    // the first group's exit, whose name stands out
@@ -131,11 +133,13 @@ type exitMark struct {
 
 // exitMapMoment is the map at the time of the frame a layer paints.
 type exitMapMoment struct {
-	now    time.Time
-	still  bool // nothing eases: the overview's map, or a desktop that asks for less motion
-	view   geo.Viewport
-	lit    float32
-	ox, oy float32 // this device
+	now time.Time
+	// ground and ink are the scene's colors as the window's theme shows them.
+	ground, ink s.Color
+	still       bool // nothing eases: the overview's map, or a desktop that asks for less motion
+	view        geo.Viewport
+	lit         float32
+	ox, oy      float32 // this device
 	// gliding says the window, the camera or the light are on their way, and sliding that an
 	// arc's end is: what they move is painted again at the display's rate until they arrive.
 	gliding, sliding bool
@@ -152,7 +156,7 @@ func exitMapFrame(content geo.Viewport, w, h float32) geo.Viewport {
 func (sc *exitMapScene) moment(pt *ui.Painter, r ui.Rect, names bool) exitMapMoment {
 	// The overview's map holds still though its values say where dots would flow: it is painted
 	// once a build, not for them.
-	m := exitMapMoment{now: pt.Now(), still: sc.compact || pt.Preferences().ReduceMotion}
+	m := exitMapMoment{now: pt.Now(), still: sc.compact || pt.ReduceMotion()}
 	moving := false
 	at := func(g app.Glide) float32 {
 		if m.still {
@@ -165,6 +169,13 @@ func (sc *exitMapScene) moment(pt *ui.Painter, r ui.Rect, names bool) exitMapMom
 	camera := geo.Camera{Zoom: float64(at(sc.zoom)), DLon: float64(at(sc.dlon)), DLat: float64(at(sc.dlat))}
 	m.view = camera.Apply(exitMapFrame(content, r.W, r.H))
 	m.lit = at(sc.lit)
+	t := pt.Theme()
+	m.ground = t.Resolve(sc.ground)
+	m.ink = t.Resolve(sc.palette.Foreground)
+	if m.lit < 0.5 {
+		// The marks and the names are fainter while the core is stopped.
+		m.ink = t.Resolve(sc.palette.ForegroundSubtle)
+	}
 	m.gliding, moving = moving, false
 
 	place := func(lat, lon float32) (float32, float32) {
@@ -231,7 +242,7 @@ func (sc *exitMapScene) paintLand(pt *ui.Painter, r ui.Rect) {
 	m := sc.moment(pt, r, false)
 	scale := pt.Scale()
 	crisp := func(v float32) float32 { return float32(math.Round(float64(v*scale))) / scale }
-	land := sc.palette.Foreground.Alpha(0.13 + 0.09*m.lit)
+	land := pt.Theme().Resolve(sc.palette.Foreground).Alpha(0.13 + 0.09*m.lit)
 	pitch, size := exitMapLattice(r.W, r.H)
 	if dot := landDot(size); dot != nil {
 		// A full stop sits on the baseline in the middle of its advance.
@@ -270,10 +281,12 @@ func (sc *exitMapScene) paintArcs(pt *ui.Painter, r ui.Rect) {
 		return
 	}
 	m := sc.moment(pt, r, false)
+	t := pt.Theme()
 	weighing, flowing := false, false
 	if m.lit >= 0.01 {
 		for i := range sc.arcs {
 			a := &sc.arcs[i]
+			color := t.Resolve(a.color)
 			width, glow, moving := a.Width.To, a.Glow.To, float32(0)
 			if !m.still {
 				width, glow, moving = a.Width.At(m.now), a.Glow.At(m.now), a.Flow.At(m.now)
@@ -285,10 +298,10 @@ func (sc *exitMapScene) paintArcs(pt *ui.Painter, r ui.Rect) {
 			strength := 0.46 + 0.4*glow
 			if a.unplaced {
 				// Where it goes is not known: dashed, in one tone, and nothing seen to arrive.
-				color := sc.ground.Mix(a.color, strength*0.8)
+				dashed := m.ground.Mix(color, strength*0.8)
 				dashes(pts, exitDashOn, exitDashOff, func(from, to [2]float32) {
 					sc.dash = [2][2]float32{from, to}
-					pt.StrokePolyline(sc.dash[:], width, color)
+					pt.StrokePolyline(sc.dash[:], width, dashed)
 				})
 				continue
 			}
@@ -296,12 +309,12 @@ func (sc *exitMapScene) paintArcs(pt *ui.Painter, r ui.Rect) {
 				lo, hi := b*(len(pts)-1)/exitArcBands, (b+1)*(len(pts)-1)/exitArcBands
 				if hi > lo {
 					tone := strength * (0.45 + 0.55*float32(b+1)/exitArcBands)
-					pt.StrokePolyline(pts[lo:hi+1], width, sc.ground.Mix(a.color, tone))
+					pt.StrokePolyline(pts[lo:hi+1], width, m.ground.Mix(color, tone))
 				}
 			}
 			if moving > 0.01 && m.lit > 0.99 {
 				flowing = true
-				sc.flow(pt, curve, a, width, strength, moving, m.now)
+				sc.flow(pt, curve, a, m.ground, color, width, strength, moving, m.now)
 			}
 		}
 	}
@@ -309,7 +322,7 @@ func (sc *exitMapScene) paintArcs(pt *ui.Painter, r ui.Rect) {
 	if flowing && sc.youKnown {
 		u := float32(m.now.UnixMilli()%exitPulsePeriod.Milliseconds()) / float32(exitPulsePeriod.Milliseconds())
 		rad := 6 + 11*u
-		pt.Stroke(disc(m.ox, m.oy, rad), sc.ink(m).Alpha(0.32*(1-u)), rad, 1)
+		pt.Border(disc(m.ox, m.oy, rad), m.ink.Alpha(0.32*(1-u)), 1, rad)
 	}
 
 	// What moves by itself asks for frames that only paint, no faster than it needs.
@@ -329,16 +342,22 @@ func (sc *exitMapScene) paintMarks(pt *ui.Painter, r ui.Rect) {
 		return
 	}
 	m := sc.moment(pt, r, true)
-	ink := sc.ink(m)
-	you := ui.Span{Text: sc.youName, Size: sc.nameSize + 1, Weight: 700, Color: ink}
+	ink := m.ink
+	you := pt.ShapeText(sc.youName, s.Of(s.FontSize(sc.nameSize+1), s.FontWeight(s.Bold)), 0)
 	within := ui.Rect{X: r.X + 6, Y: r.Y + 6, W: r.W - 12, H: r.H - 12}
-	sc.taken = append(sc.taken[:0], sc.avoid...)
+	sc.taken = sc.taken[:0]
+	if sc.avoid != nil {
+		for _, box := range sc.avoid() {
+			if box.W > 0 && box.H > 0 {
+				sc.taken = append(sc.taken, box)
+			}
+		}
+	}
 	sc.taken = append(sc.taken, disc(m.ox, m.oy, 9))
 	for _, mark := range sc.marks {
 		sc.taken = append(sc.taken, disc(mark.x, mark.y, mark.radius()+2))
 	}
-	youW, youH := pt.MeasureText(0, you)
-	youAt := seat(within, sc.taken, m.ox, m.oy, 10, youW, youH)
+	youAt := seat(within, sc.taken, m.ox, m.oy, 10, you.Width, you.Height)
 	sc.taken = append(sc.taken, youAt)
 
 	for pass := range 2 {
@@ -350,72 +369,64 @@ func (sc *exitMapScene) paintMarks(pt *ui.Painter, r ui.Rect) {
 			switch {
 			case mark.unplaced:
 				// A question, in a dashed ring large enough for its dashes to show.
-				pt.Fill(disc(mark.x, mark.y, rad), sc.ground, rad)
+				pt.Fill(disc(mark.x, mark.y, rad), m.ground, rad)
 				pt.StrokeDashed(disc(mark.x, mark.y, rad), ink, rad, 1.2)
-				q := ui.Span{Text: "?", Size: rad * 1.5, Weight: 700, Color: ink}
-				w, h := pt.MeasureText(0, q)
-				pt.RichText(mark.x-w/2, mark.y-h/2, 0, q)
+				q := pt.ShapeText("?", s.Of(s.FontSize(rad*1.5), s.FontWeight(s.Bold)), 0)
+				pt.Text(q, mark.x-q.Width/2, mark.y-q.Height/2, ink)
 			case mark.measured:
 				pt.Fill(disc(mark.x, mark.y, rad), ink, rad)
 			default:
-				pt.Fill(disc(mark.x, mark.y, rad), sc.ground, rad)
-				pt.Stroke(disc(mark.x, mark.y, rad), ink, rad, mark.ring())
+				pt.Fill(disc(mark.x, mark.y, rad), m.ground, rad)
+				pt.Border(disc(mark.x, mark.y, rad), ink, mark.ring(), rad)
 			}
 			if sc.compact && !mark.lead {
 				continue
 			}
-			name := ui.Span{Text: mark.name, Size: sc.nameSize, Weight: 500, Color: ink}
+			look := s.Of(s.FontSize(sc.nameSize), s.FontWeight(s.Medium))
 			if mark.lead {
-				name.Size, name.Weight = sc.nameSize+1, 600
+				look = s.Of(s.FontSize(sc.nameSize+1), s.FontWeight(s.Semibold))
 			}
-			w, h := pt.MeasureText(0, name)
-			at := seat(within, sc.taken, mark.x, mark.y, rad+5, w, h)
+			name := pt.ShapeText(mark.name, look, 0)
+			at := seat(within, sc.taken, mark.x, mark.y, rad+5, name.Width, name.Height)
 			sc.taken = append(sc.taken, at)
-			sc.caption(pt, at, name)
+			sc.caption(pt, at, m.ground)
+			pt.Text(name, at.X, at.Y, ink)
 		}
 	}
 
-	pt.Fill(disc(m.ox, m.oy, 6.5), sc.ground, 6.5)
+	pt.Fill(disc(m.ox, m.oy, 6.5), m.ground, 6.5)
 	if sc.youKnown {
 		pt.Fill(disc(m.ox, m.oy, 4.5), ink, 4.5)
 	} else {
 		pt.StrokeDashed(disc(m.ox, m.oy, 5.5), ink, 5.5, 1.5)
 	}
-	sc.caption(pt, youAt, you)
+	sc.caption(pt, youAt, m.ground)
+	pt.Text(you, youAt.X, youAt.Y, ink)
 
 	if m.gliding || m.sliding {
 		pt.AnimationFrame()
 	}
 }
 
-// ink is the color of the marks and the names: fainter while the core is stopped.
-func (sc *exitMapScene) ink(m exitMapMoment) ui.Color {
-	if m.lit < 0.5 {
-		return sc.palette.ForegroundSubtle
-	}
-	return sc.palette.Foreground
-}
-
-// caption writes a name on a patch of the ground, which keeps it readable over dots and arcs.
-func (sc *exitMapScene) caption(pt *ui.Painter, at ui.Rect, name ui.Span) {
-	pt.Fill(ui.Rect{X: at.X - 3, Y: at.Y - 1, W: at.W + 6, H: at.H + 2}, sc.ground.Alpha(0.8), 4)
-	pt.RichText(at.X, at.Y, 0, name)
+// caption lays a patch of the ground under a name at, which keeps it readable over dots and arcs.
+func (sc *exitMapScene) caption(pt *ui.Painter, at ui.Rect, ground s.Color) {
+	pt.Fill(ui.Rect{X: at.X - 3, Y: at.Y - 1, W: at.W + 6, H: at.H + 2}, ground.Alpha(0.8), 4)
 }
 
 // flow draws data on the move: a dot travelling from this device to the exit with a tail behind
 // it, and a ripple where it lands, as visible as amount says: they fade in as bytes start to
 // move and out once they stopped.
-func (sc *exitMapScene) flow(pt *ui.Painter, c arcCurve, a *exitArc, arcWidth, strength, amount float32, now time.Time) {
+func (sc *exitMapScene) flow(pt *ui.Painter, c arcCurve, a *exitArc, ground, color s.Color, arcWidth, strength, amount float32, now time.Time) {
 	period := exitFlowPeriod.Milliseconds()
 	t := float32(now.UnixMilli()%period)/float32(period) + a.phase
 	t -= float32(math.Floor(float64(t)))
-	s := t * t * (3 - 2*t) // sets off and lands gently
-	fade := amount * min(1, s/0.08, (1-s)/0.1)
+	eased := t * t * (3 - 2*t) // sets off and lands gently
+	fade := amount * min(1, eased/0.08, (1-eased)/0.1)
 	width := max(arcWidth, 1.6)
 
 	const pieces, tail = 6, 0.13
 	for k := range pieces {
-		from, to := s-tail*float32(pieces-k)/pieces, s-tail*float32(pieces-k-1)/pieces
+		from, to := eased-tail*float32(pieces-k)/pieces, eased-tail*float32(pieces-k-1)/pieces
 		if to <= 0 {
 			continue
 		}
@@ -424,19 +435,19 @@ func (sc *exitMapScene) flow(pt *ui.Painter, c arcCurve, a *exitArc, arcWidth, s
 		q := float32(k+1) / pieces
 		piece := append((*sc.points)[:0], [2]float32{x0, y0}, [2]float32{x1, y1})
 		*sc.points = piece
-		pt.StrokePolyline(piece, width*(0.55+0.45*q), sc.ground.Mix(a.color, strength+(1-strength)*q*fade))
+		pt.StrokePolyline(piece, width*(0.55+0.45*q), ground.Mix(color, strength+(1-strength)*q*fade))
 	}
 
-	x, y := c.at(s)
+	x, y := c.at(eased)
 	rad := width/2 + 1.6
-	pt.Fill(disc(x, y, rad+3), a.color.Alpha(0.2*fade), rad+3)
-	pt.Fill(disc(x, y, rad), sc.ground.Mix(a.color, 0.4+0.6*fade), rad)
-	pt.Fill(disc(x, y, rad*0.42), ui.RGBA(255, 255, 255, 0.9*fade), rad*0.42)
+	pt.Fill(disc(x, y, rad+3), color.Alpha(0.2*fade), rad+3)
+	pt.Fill(disc(x, y, rad), ground.Mix(color, 0.4+0.6*fade), rad)
+	pt.Fill(disc(x, y, rad*0.42), s.RGBA(255, 255, 255, 0.9*fade), rad*0.42)
 
 	if t > 0.82 {
 		u := (t - 0.82) / 0.18
 		rad := 5 + 9*u
-		pt.Stroke(disc(c.x1, c.y1, rad), a.color.Alpha(0.5*amount*(1-u)), rad, 1.2)
+		pt.Border(disc(c.x1, c.y1, rad), color.Alpha(0.5*amount*(1-u)), 1.2, rad)
 	}
 }
 

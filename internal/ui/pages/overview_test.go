@@ -9,7 +9,6 @@ import (
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
-	"github.com/bihua-university/livery/internal/theme"
 )
 
 func TestSampleMonotoneSeries(t *testing.T) {
@@ -64,17 +63,13 @@ func TestRulesAndLogsLoadingStateRender(t *testing.T) {
 	})
 
 	a.Page = app.PageRules
-	rulesTester := ui.NewTester(func(c *ui.Context) {
-		Rules(c, a, theme.Light(), theme.Scale(14))
-	}, 960, 700)
+	rulesTester := pageTester(a, Rules, 960, 700)
 	if !rulesTester.HasText("正在加载分流规则...") {
 		t.Fatal("expected Rules page to show loading state while initial async load is in flight")
 	}
 
 	a.Page = app.PageLogs
-	logsTester := ui.NewTester(func(c *ui.Context) {
-		Logs(c, a, theme.Light(), theme.Scale(14))
-	}, 960, 700)
+	logsTester := pageTester(a, Logs, 960, 700)
 	if !logsTester.HasText("正在加载运行日志...") {
 		t.Fatal("expected Logs page to show loading state while initial async load is in flight")
 	}
@@ -91,11 +86,7 @@ func TestOverviewTUNCardUsesCanonicalCopyAndServiceChip(t *testing.T) {
 	t.Cleanup(a.Shutdown)
 	a.ServiceInfo = model.ServiceInfo{State: model.ServiceRunning, Version: "0.1.4"}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := theme.Light()
-		c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
-		Overview(c, a, p, theme.Scale(14))
-	}, 1120, 740)
+	tester := pageTester(a, Overview, 1120, 740)
 
 	if !tester.HasText("TUN 模式") || !tester.HasText("服务") {
 		t.Fatalf("expected TUN 模式 card with 服务 chip, texts: %v", tester.Texts())
@@ -131,11 +122,7 @@ func TestOverviewHeroCardFollowsProxyMode(t *testing.T) {
 	}
 
 	render := func() *ui.Tester {
-		return ui.NewTester(func(c *ui.Context) {
-			p := theme.Light()
-			c.SetTheme(theme.BuildUITheme(p, a.SettingsData.UIFontSize))
-			Overview(c, a, p, theme.Scale(14))
-		}, 1120, 740)
+		return pageTester(a, Overview, 1120, 740)
 	}
 
 	ruleTester := render()

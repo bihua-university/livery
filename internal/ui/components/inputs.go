@@ -1,106 +1,127 @@
 package components
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/theme"
 )
 
 // Toggle renders a capsule switch matching the blue active / white circular thumb style.
-func Toggle(c *ui.Context, p theme.Palette, val *bool) ui.Element {
-	sw := ui.SwitchBase(c, val).
-		Size(38, 22).
-		Radius(theme.RadiusFull).
-		Cursor(ui.CursorPointer)
-	target := float32(0)
-	if val != nil && *val {
-		target = 1
-	}
-	pos := sw.AnimateTo("knob", target, ui.Snappy)
-	sw.Background(p.ToggleOff.Mix(p.Accent, pos))
-	sw.Draw(func(pt *ui.Painter, r ui.Rect) {
-		const inset float32 = 2.5
-		d := r.H - 2*inset
-		knob := ui.Rect{
-			X: r.X + inset + pos*(r.W-r.H),
-			Y: r.Y + inset,
-			W: d,
-			H: d,
-		}
-		pt.Shadow(knob, d/2, 0, 1, 2.5, 0, ui.RGBA(0, 0, 0, 0.22))
-		pt.Fill(knob, p.AccentForeground, d/2)
-	})
-	return sw
+func Toggle(p theme.Palette, on *ui.Signal[bool]) ui.Element {
+	return toggleTrack(ui.SwitchBase(on), p, on, 38, 22).Style(s.Cursor(s.CursorPointer))
 }
 
-// LabeledInput renders a label above a full-width single-line text input.
-func LabeledInput(c *ui.Context, p theme.Palette, s theme.TypeScale, key, label, placeholder string, val *string) ui.Element {
+// toggleTrack styles el as the capsule of a switch w by h DIPs: its fill eases from the off
+// color to the accent and its knob across as on turns.
+func toggleTrack(el ui.Element, p theme.Palette, on *ui.Signal[bool], w, h float32) ui.Element {
+	c := ui.Current()
+	pos := ui.AnimateTo(func() float32 {
+		if on.Get() {
+			return 1
+		}
+		return 0
+	}, ui.Snappy)
+	const inset float32 = 2.5
+	d := h - 2*inset
+	return el.Style(
+		s.Width(w),
+		s.Height(h),
+		s.NoShrink(true),
+		s.Radius(theme.RadiusFull),
+		s.Background(func() s.Color {
+			// Mixed from the concrete palette: a pair of light and dark colors made for every
+			// step of the animation would run out.
+			pal := theme.For(c.Theme().Dark)
+			return pal.ToggleOff.Mix(pal.Accent, pos.Get())
+		}),
+	).Children(func() {
+		ui.Box().Style(
+			s.Position(s.Absolute),
+			s.Left(inset),
+			s.Top(inset),
+			s.Width(d),
+			s.Height(d),
+			s.Radius(d/2),
+			s.Background(p.AccentForeground),
+			s.Shadow(s.BoxShadow{Y: 1, Blur: 2.5, Color: s.RGBA(0, 0, 0, 0.22)}),
+			s.X(func() float32 { return pos.Get() * (w - h) }),
+		)
+	})
+}
+
+// LabeledInput renders a label above a full-width single-line text input editing *val, and
+// returns the input. onSubmit, if any, runs as Enter is pressed in it.
+func LabeledInput(t Tracker, p theme.Palette, ts theme.TypeScale, key, label, placeholder string, val *string, onSubmit func()) ui.Element {
 	var input ui.Element
-	ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-		ui.Text(c, label).FontSize(s.XS).FontWeight(500).TextColor(p.ForegroundSubtle).SingleLine()
-		input = ui.TextInput(c.Key(key), val).Placeholder(placeholder).FillWidth()
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+		ui.Text(label).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+		input = TextField(t, val, placeholder, onSubmit).Key(key).Style(s.Width(s.Fill))
 	})
 	return input
 }
 
-// LabeledSelect renders a label above a full-width select drop-down.
-func LabeledSelect(c *ui.Context, p theme.Palette, s theme.TypeScale, key, label string, val *string, options []string) ui.Element {
+// TextField renders a single-line text input editing the App's field *val. onSubmit, if any,
+// runs as Enter is pressed in it, after the field holds what was typed.
+func TextField(t Tracker, val *string, placeholder string, onSubmit func()) *ui.TextInputElement {
+	sig, commit := Field(t, val)
+	in := ui.TextInput(sig).OnChange(commit)
+	if placeholder != "" {
+		in = in.Placeholder(placeholder)
+	}
+	if onSubmit != nil {
+		in = in.OnSubmit(func() {
+			onSubmit()
+			t.Touch()
+		})
+	}
+	return in
+}
+
+// LabeledSelect renders a label above a full-width select drop-down editing *val, calling
+// onChange, if any, after the user picks an option.
+func LabeledSelect(t Tracker, p theme.Palette, ts theme.TypeScale, key, label string, val *string, options []string, onChange func()) ui.Element {
 	var sel ui.Element
-	ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-		ui.Text(c, label).FontSize(s.XS).FontWeight(500).TextColor(p.ForegroundSubtle).SingleLine()
-		sel = ui.Select(c.Key(key), val, options).FillWidth()
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+		ui.Text(label).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+		sig, commit := Field(t, val)
+		sel = ui.Select(sig, options).OnChange(commit).Key(key).Style(s.Width(s.Fill))
+		onUserChange(t, sel, onChange)
 	})
 	return sel
 }
 
-// SwitchRow renders a titled setting row with an optional subtitle and right-aligned switch.
-func SwitchRow(c *ui.Context, p theme.Palette, s theme.TypeScale, key, title, subtitle string, val *bool, badge func()) ui.Element {
-	var sw ui.Element
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, title).FontSize(s.Base).FontWeight(500).TextColor(p.Foreground)
-				if badge != nil {
-					badge()
-				}
-			})
-			if subtitle != "" {
-				ui.Text(c, subtitle).FontSize(s.XS).TextColor(p.ForegroundSubtle)
-			}
-		})
-		sw = Toggle(c.Key(key), p, val).Label(title)
-	})
-	return sw
+// Checkbox renders a check box editing the App's field *val, calling onChange, if any, after
+// the user turns it.
+func Checkbox(t Tracker, key string, val *bool, label string, onChange func()) ui.Element {
+	sig, commit := Field(t, val)
+	el := ui.Checkbox(sig, label).OnChange(commit).Key(key)
+	onUserChange(t, el, onChange)
+	return el
 }
 
-// SettingRow renders a horizontal setting row with a left-aligned title and right-aligned trailing controls.
-func SettingRow(c *ui.Context, p theme.Palette, s theme.TypeScale, title string, trailing func()) {
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(s.Base).TextColor(p.Foreground).Grow(1)
-		if trailing != nil {
-			trailing()
-		}
-	})
-}
-
-// ModalShell renders a dialog overlay container following the dialog radius hierarchy.
-func ModalShell(c *ui.Context, p theme.Palette, open *bool, width float32, fn func()) ui.Element {
-	return ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.48))
-		panel.Width(width).
-			MaxWidthPercent(92).
-			MaxHeightPercent(88).
-			Background(p.Popover).
-			Border(1, p.PopoverBdr).
-			Radius(theme.RadiusDialog).
-			Padding(20).
-			Gap(14).
-			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.25))
+// ModalShell renders a dialog overlay container following the dialog radius hierarchy. It
+// shows while the App's field *open is true; closing it (Escape, the backdrop) sets it false.
+func ModalShell(t Tracker, p theme.Palette, open *bool, width float32, fn func()) {
+	ui.DialogBase(Synced(t, open), func(backdrop, panel ui.Element) {
+		backdrop.Style(s.Background(s.RGBA(0, 0, 0, 0.48)))
+		panel.Style(
+			s.Width(width),
+			s.MaxWidth(s.Percent(92)),
+			s.MaxHeight(s.Percent(88)),
+			s.Background(p.Popover),
+			s.BorderWidth(1),
+			s.BorderColor(p.PopoverBdr),
+			s.Radius(theme.RadiusDialog),
+			s.Padding(20),
+			s.Gap(14),
+			s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: s.RGBA(0, 0, 0, 0.25)}),
+		)
 		fn()
 	})
 }
 
 // ModalActions renders a right-aligned action footer row for modal dialogs.
-func ModalActions(c *ui.Context, fn func()) ui.Element {
-	return ui.Row(c).Gap(8).Justify(ui.End).Children(fn)
+func ModalActions(fn func()) ui.Element {
+	return ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(fn)
 }

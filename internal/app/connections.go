@@ -30,7 +30,6 @@ type connectionView struct {
 // ReleaseConnectionView drops the sorted snapshot and invalidates an outstanding sort.
 func (a *App) ReleaseConnectionView() {
 	a.connView = connectionView{}
-	a.ConnTableState.Key = nil
 }
 
 func (a *App) ConnectionRows() []model.Connection {

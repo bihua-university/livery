@@ -30,7 +30,6 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
 	"github.com/bihua-university/livery/internal/sysproxy"
-	"github.com/bihua-university/livery/internal/theme"
 )
 
 const (
@@ -77,9 +76,6 @@ type App struct {
 	AppMemoryBytes int64
 	CoreStartedAt  time.Time
 	LocalIP        string
-	ChartXs        []float32
-	ChartYsDown    []float32
-	ChartYsUp      []float32
 	ChartPtsDown   [][2]float32
 	ChartPtsUp     [][2]float32
 	ChartSlopes    []float32
@@ -97,7 +93,7 @@ type App struct {
 	ExpandedGroups  map[string]bool
 	ProxySearch     string
 	ProxySort       int // 0=Default, 1=Latency, 2=Name
-	ProxiesScrolled ui.ScrollState
+	ProxiesScrolled *ui.ScrollState
 
 	// Connections state
 	Conns          []model.Connection
@@ -105,7 +101,6 @@ type App struct {
 	ConnFilterTab  int // 0=Active, 1=Closed
 	ConnSearch     string
 	ConnPaused     bool
-	ConnTableState ui.ListState
 	ConnSort       ui.SortOrder
 	connRevision   uint64
 	connView       connectionView
@@ -117,7 +112,6 @@ type App struct {
 	// Rules state (lazily loaded asynchronously only while Page == PageRules; released on navigate away or hide)
 	Rules            []model.RuleEntry
 	RuleSearch       string
-	RuleListState    ui.ListState
 	RulesLoading     bool
 	hasLoadedRules   bool
 	rulesCoreSynced  bool
@@ -135,7 +129,6 @@ type App struct {
 	LogSearch        string
 	LogPaused        bool
 	LogAutoScroll    bool
-	LogListState     ui.ListState
 	LogsLoading      bool
 	loadedLogRev     uint64
 	loadedLogLevel   int
@@ -196,16 +189,17 @@ type App struct {
 	updateHooks AppUpdateHooks
 
 	// Settings draft buffers
-	SettingsScroll    ui.ScrollState
-	ProfilesScroll    ui.ScrollState
+	SettingsScroll     *ui.ScrollState
+	ProfilesScroll     *ui.ScrollState
 	MixedPortDraft     string
 	DelayTimeoutDraft  string
 	ScriptTimeoutDraft string
 	APIPortDraft       string
-	TUNMTUDraft       string
-	UIFontDraft       float64
-	PendingToasts     []string
-	WindowHidden      atomic.Bool
+	TUNMTUDraft        string
+	UIFontDraft        float64
+	PendingToasts      []string
+	Maximized          bool
+	WindowHidden       atomic.Bool
 
 	apiMu           sync.Mutex
 	apiClient       *clashapi.Client
@@ -238,6 +232,11 @@ type App struct {
 	activeMixedPort   atomic.Int32
 	activePage        atomic.Value // stores string
 
+	// rev counts changes of the state views show; see uistate.go.
+	rev            *ui.Signal[uint64]
+	uiPost         atomic.Pointer[func(func())]
+	logWakePending atomic.Bool
+
 	mainRunner       func(func())
 	mainQueueMu      sync.Mutex
 	mainQueue        []func()
@@ -249,36 +248,37 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 	logStore, _ := applog.NewStore(filepath.Join(pm.DataDir(), "logs"))
 	s := pm.Settings()
 	a := &App{
-		PM:                pm,
-		CM:                cm,
-		LogStore:          logStore,
-		Page:              PageOverview,
-		PrevPage:          PageOverview,
-		SettingsData:      s,
-		CoreInfo:          cm.Info(),
-		ServiceInfo:       cm.InspectService(),
-		Profiles:          pm.Profiles(),
-		ExpandedGroups:    make(map[string]bool),
-		LogAutoScroll:     true,
-		DraftRuleType:     "domain_suffix",
-		DraftRuleOut:      "direct",
-		DraftRulePrep:     true,
+		PM:                 pm,
+		CM:                 cm,
+		LogStore:           logStore,
+		Page:               PageOverview,
+		PrevPage:           PageOverview,
+		SettingsData:       s,
+		CoreInfo:           cm.Info(),
+		ServiceInfo:        cm.InspectService(),
+		Profiles:           pm.Profiles(),
+		ExpandedGroups:     make(map[string]bool),
+		LogAutoScroll:      true,
+		DraftRuleType:      "domain_suffix",
+		DraftRuleOut:       "direct",
+		DraftRulePrep:      true,
 		MixedPortDraft:     fmt.Sprintf("%d", s.MixedPort),
 		DelayTimeoutDraft:  fmt.Sprint(s.DelayTestTimeoutMs),
 		ScriptTimeoutDraft: fmt.Sprint(s.ScriptTimeoutMs),
 		APIPortDraft:       fmt.Sprintf("%d", s.ClashAPIPort),
-		TUNMTUDraft:       fmt.Sprintf("%d", s.TUNMTU),
-		UIFontDraft:       float64(s.UIFontSize),
-		LocalIP:           detectLocalIPv4(),
-		qualityChecker:    diagnostics.New(pm.DataDir()),
-		exitMapState:      exitMapState{selfLoc: locate.New(pm.DataDir())},
-		AppMemoryBytes:    sampleAppMemory(),
-		TrafficHistory:    make([]model.TrafficSample, maxTrafficSamples),
-		ChartXs:           make([]float32, maxTrafficSamples),
-		ChartYsDown:       make([]float32, maxTrafficSamples),
-		ChartYsUp:         make([]float32, maxTrafficSamples),
-		proxyGuardWakeCh:  make(chan struct{}, 1),
-		syncWakeCh:        make(chan struct{}, 1),
+		TUNMTUDraft:        fmt.Sprintf("%d", s.TUNMTU),
+		UIFontDraft:        float64(s.UIFontSize),
+		LocalIP:            detectLocalIPv4(),
+		qualityChecker:     diagnostics.New(pm.DataDir()),
+		exitMapState:       exitMapState{selfLoc: locate.New(pm.DataDir())},
+		AppMemoryBytes:     sampleAppMemory(),
+		TrafficHistory:     make([]model.TrafficSample, maxTrafficSamples),
+		proxyGuardWakeCh:   make(chan struct{}, 1),
+		ProxiesScrolled:    ui.NewScrollState(),
+		SettingsScroll:     ui.NewScrollState(),
+		ProfilesScroll:     ui.NewScrollState(),
+		rev:                ui.NewSignal(uint64(0)),
+		syncWakeCh:         make(chan struct{}, 1),
 	}
 	a.activePage.Store(PageOverview)
 	now := time.Now()
@@ -405,14 +405,23 @@ func (a *App) SetTrayRefresh(fn func()) {
 	a.onTrayRefresh = fn
 }
 
-// UpdateUI executes fn on the window's main thread and requests a frame redraw when a window is open.
+// UpdateUI executes fn on the window's main thread and wakes the views that show what it changed.
 func (a *App) UpdateUI(fn func()) {
+	run := func() {
+		fn()
+		a.Touch()
+	}
 	if a.win != nil && !a.win.IsDestroyed() {
-		a.win.Update(fn)
+		a.win.Update(run)
 		return
 	}
 	if a.mainRunner != nil {
-		a.dispatchMainAsync(fn)
+		a.dispatchMainAsync(run)
+		return
+	}
+	if post := a.uiPost.Load(); post != nil {
+		// A view without a window, as a test's: its context runs what is posted on its thread.
+		(*post)(run)
 		return
 	}
 	fn()
@@ -479,21 +488,6 @@ func (a *App) Settings() model.AppSettings {
 // Info returns the current core info snapshot.
 func (a *App) Info() model.CoreInfo {
 	return a.CoreInfo
-}
-
-// ActivePalette returns the resolved theme palette for the current theme mode.
-func (a *App) ActivePalette(systemDark bool) theme.Palette {
-	switch a.SettingsData.ThemeMode {
-	case model.ThemeLight:
-		return theme.Light()
-	case model.ThemeDark:
-		return theme.Dark()
-	default:
-		if systemDark {
-			return theme.Dark()
-		}
-		return theme.Light()
-	}
 }
 
 // SetThemeMode updates the theme mode and syncs the native window appearance when running.
@@ -572,29 +566,28 @@ func (a *App) OnLog(entry model.LogEntry) {
 		a.LogStore.Append(entry)
 	}
 	if a.currentPage() == PageLogs && !a.WindowHidden.Load() && !a.LogPaused {
-		if a.win != nil && !a.win.IsDestroyed() {
-			a.win.Invalidate()
-		}
+		a.wakeLogsView()
 	}
 }
 
 // SyncLogsForView lazily loads only the matching tail window from disk off the UI thread while the Logs page is open.
-func (a *App) SyncLogsForView() {
+// It reports whether it started a load.
+func (a *App) SyncLogsForView() bool {
 	if a.LogStore == nil || a.Page != PageLogs || a.WindowHidden.Load() {
-		return
+		return false
 	}
 	rev := a.LogStore.Revision()
 	lvl := a.LogLevelIdx
 	search := a.LogSearch
 
 	if a.hasLoadedLogs && a.loadedLogRev == rev && a.loadedLogLevel == lvl && a.loadedLogSearch == search {
-		return
+		return false
 	}
 	if a.LogPaused && a.hasLoadedLogs && a.loadedLogLevel == lvl && a.loadedLogSearch == search {
-		return
+		return false
 	}
 	if a.LogsLoading && a.pendingLogRev == rev && a.pendingLogLevel == lvl && a.pendingLogSearch == search {
-		return
+		return false
 	}
 
 	wantLevel := ""
@@ -636,6 +629,7 @@ func (a *App) SyncLogsForView() {
 			}
 		})
 	}()
+	return true
 }
 
 // ReleaseLogsView drops the in-memory log slice when navigating away or hiding the window.
@@ -646,7 +640,6 @@ func (a *App) ReleaseLogsView() {
 		a.Logs = nil
 		a.hasLoadedLogs = false
 		a.LogsLoading = false
-		a.LogListState = ui.ListState{}
 		if hadLogs {
 			a.FreeOSMemoryAsync()
 		}
@@ -845,20 +838,23 @@ func (a *App) RefreshRulesNow() {
 }
 
 // SyncRulesForView lazily loads routing rules asynchronously only while the Rules page is open.
-func (a *App) SyncRulesForView() {
+// It reports whether it started a load.
+func (a *App) SyncRulesForView() bool {
 	if a.Page != PageRules || a.WindowHidden.Load() {
-		return
+		return false
 	}
 	if a.RulesLoading {
-		return
+		return false
 	}
 	if !a.hasLoadedRules {
 		a.startRulesLoadLocked(false)
-		return
+		return true
 	}
 	if a.CoreInfo.Status == model.CoreRunning && !a.rulesCoreSynced && time.Now().After(a.rulesSyncRetryAt) {
 		a.startRulesLoadLocked(false)
+		return true
 	}
+	return false
 }
 
 func (a *App) startRulesLoadLocked(force bool) {
@@ -917,7 +913,6 @@ func (a *App) ReleaseRulesView() {
 		a.RulesLoading = false
 		a.rulesCoreSynced = false
 		a.rulesSyncRetryAt = time.Time{}
-		a.RuleListState = ui.ListState{}
 		if hadRules {
 			a.FreeOSMemoryAsync()
 		}

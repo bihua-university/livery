@@ -1,9 +1,11 @@
 package theme
 
 import (
+	"reflect"
 	"runtime"
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,206 +26,239 @@ type Palette struct {
 	Dark bool
 
 	// Structural layout surfaces
-	Background    ui.Color
-	BackgroundAlt ui.Color
-	Header        ui.Color
-	Panel         ui.Color
-	Sidebar       ui.Color
+	Background    style.Color
+	BackgroundAlt style.Color
+	Header        style.Color
+	Panel         style.Color
+	Sidebar       style.Color
 
 	// Content & interactive surfaces
-	Surface      ui.Color
-	SurfaceHover ui.Color
-	Card         ui.Color
-	CardSelected ui.Color
-	CardBorder   ui.Color
-	Popover      ui.Color
-	PopoverHead  ui.Color
-	PopoverBdr   ui.Color
-	Menu         ui.Color
-	MenuHover    ui.Color
-	Input        ui.Color
-	InputFocused ui.Color
-	InputBorder  ui.Color
-	Hover        ui.Color
-	Selected     ui.Color
-	NavActive    ui.Color
-	Tab          ui.Color
-	TabActive    ui.Color
-	TabBorder    ui.Color
-	Tag          ui.Color
-	ToggleOff    ui.Color
+	Surface      style.Color
+	SurfaceHover style.Color
+	Card         style.Color
+	CardSelected style.Color
+	CardBorder   style.Color
+	Popover      style.Color
+	PopoverHead  style.Color
+	PopoverBdr   style.Color
+	Menu         style.Color
+	MenuHover    style.Color
+	Input        style.Color
+	InputFocused style.Color
+	InputBorder  style.Color
+	Hover        style.Color
+	Selected     style.Color
+	NavActive    style.Color
+	Tab          style.Color
+	TabActive    style.Color
+	TabBorder    style.Color
+	Tag          style.Color
+	ToggleOff    style.Color
 
 	// Borders
-	Border      ui.Color
-	BorderHover ui.Color
+	Border      style.Color
+	BorderHover style.Color
 
 	// Text hierarchy
-	Foreground         ui.Color
-	ForegroundSubtle   ui.Color
-	ForegroundSubtlest ui.Color
-	ForegroundInverse  ui.Color
+	Foreground         style.Color
+	ForegroundSubtle   style.Color
+	ForegroundSubtlest style.Color
+	ForegroundInverse  style.Color
 
 	// Brand & action fills
-	Brand             ui.Color
-	Primary           ui.Color
-	PrimaryForeground ui.Color
-	Secondary         ui.Color
-	Accent            ui.Color
-	AccentForeground  ui.Color
-	AccentSurface     ui.Color
-	IconBlue          ui.Color
-	IconPurple        ui.Color
+	Brand             style.Color
+	Primary           style.Color
+	PrimaryForeground style.Color
+	Secondary         style.Color
+	Accent            style.Color
+	AccentForeground  style.Color
+	AccentSurface     style.Color
+	IconBlue          style.Color
+	IconPurple        style.Color
 
 	// Semantic feedback colors & translucent surfaces
-	Success                   ui.Color
-	SuccessForeground         ui.Color
-	SuccessSurface            ui.Color
-	SuccessSurfaceForeground  ui.Color
-	Warning                   ui.Color
-	WarningForeground         ui.Color
-	WarningSurface            ui.Color
-	WarningSurfaceForeground  ui.Color
-	Destructive               ui.Color
-	DestructiveForeground     ui.Color
-	DestructiveSurface        ui.Color
-	DestructiveSurfaceFg      ui.Color
-	ProgressSurface           ui.Color
-	ProgressSurfaceForeground ui.Color
+	Success                   style.Color
+	SuccessForeground         style.Color
+	SuccessSurface            style.Color
+	SuccessSurfaceForeground  style.Color
+	Warning                   style.Color
+	WarningForeground         style.Color
+	WarningSurface            style.Color
+	WarningSurfaceForeground  style.Color
+	Destructive               style.Color
+	DestructiveForeground     style.Color
+	DestructiveSurface        style.Color
+	DestructiveSurfaceFg      style.Color
+	ProgressSurface           style.Color
+	ProgressSurfaceForeground style.Color
 
 	// Telemetry chart series
-	ChartDown ui.Color
-	ChartUp   ui.Color
+	ChartDown style.Color
+	ChartUp   style.Color
 }
 
 // Light returns the light theme palette.
 func Light() Palette {
-	bdr := ui.RGBA(13, 13, 13, 0.10)
-	bdrHover := ui.RGBA(13, 13, 13, 0.15)
+	bdr := style.RGBA(13, 13, 13, 0.10)
+	bdrHover := style.RGBA(13, 13, 13, 0.15)
 	return Palette{
 		Dark:                      false,
-		Background:                ui.Hex("#f8f8f8"),
-		BackgroundAlt:             ui.Hex("#ececee"),
-		Header:                    ui.Hex("#ffffff"),
-		Panel:                     ui.Hex("#ffffff"),
-		Sidebar:                   ui.Hex("#ececee"),
-		Surface:                   ui.RGBA(13, 13, 13, 0.03),
-		SurfaceHover:              ui.RGBA(13, 13, 13, 0.05),
-		Card:                      ui.Hex("#ffffff"),
-		CardSelected:              ui.Hex("#f5f5f5"),
+		Background:                style.Hex("#f8f8f8"),
+		BackgroundAlt:             style.Hex("#ececee"),
+		Header:                    style.Hex("#ffffff"),
+		Panel:                     style.Hex("#ffffff"),
+		Sidebar:                   style.Hex("#ececee"),
+		Surface:                   style.RGBA(13, 13, 13, 0.03),
+		SurfaceHover:              style.RGBA(13, 13, 13, 0.05),
+		Card:                      style.Hex("#ffffff"),
+		CardSelected:              style.Hex("#f5f5f5"),
 		CardBorder:                bdr,
-		Popover:                   ui.Hex("#ffffff"),
-		PopoverHead:               ui.Hex("#f8f8f8"),
+		Popover:                   style.Hex("#ffffff"),
+		PopoverHead:               style.Hex("#f8f8f8"),
 		PopoverBdr:                bdr,
-		Menu:                      ui.Hex("#ffffff"),
-		MenuHover:                 ui.Hex("#f0f0f0"),
-		Input:                     ui.Hex("#ffffff"),
-		InputFocused:              ui.Hex("#ffffff"),
+		Menu:                      style.Hex("#ffffff"),
+		MenuHover:                 style.Hex("#f0f0f0"),
+		Input:                     style.Hex("#ffffff"),
+		InputFocused:              style.Hex("#ffffff"),
 		InputBorder:               bdr,
-		Hover:                     ui.RGBA(13, 13, 13, 0.05),
-		Selected:                  ui.RGBA(13, 13, 13, 0.06),
-		NavActive:                 ui.Hex("#ffffff"),
-		Tab:                       ui.Hex("#f0f0f0"),
-		TabActive:                 ui.Hex("#ffffff"),
+		Hover:                     style.RGBA(13, 13, 13, 0.05),
+		Selected:                  style.RGBA(13, 13, 13, 0.06),
+		NavActive:                 style.Hex("#ffffff"),
+		Tab:                       style.Hex("#f0f0f0"),
+		TabActive:                 style.Hex("#ffffff"),
 		TabBorder:                 bdr,
-		Tag:                       ui.Hex("#e6e6e6"),
-		ToggleOff:                 ui.RGBA(13, 13, 13, 0.20),
+		Tag:                       style.Hex("#e6e6e6"),
+		ToggleOff:                 style.RGBA(13, 13, 13, 0.20),
 		Border:                    bdr,
 		BorderHover:               bdrHover,
-		Foreground:                ui.Hex("#171717"),
-		ForegroundSubtle:          ui.RGBA(23, 23, 23, 0.70),
-		ForegroundSubtlest:        ui.RGBA(23, 23, 23, 0.42),
-		ForegroundInverse:         ui.Hex("#ffffff"),
-		Brand:                     ui.Hex("#000000"),
-		Primary:                   ui.Hex("#000000"),
-		PrimaryForeground:         ui.Hex("#ffffff"),
-		Secondary:                 ui.Hex("#e6e6e6"),
-		Accent:                    ui.Hex("#3B82F6"),
-		AccentForeground:          ui.Hex("#FFFFFF"),
-		AccentSurface:             ui.Hex("#ebf4ff"),
-		IconBlue:                  ui.Hex("#0066dd"),
-		IconPurple:                ui.Hex("#9e77ed"),
-		Success:                   ui.Hex("#1e8a3e"),
-		SuccessForeground:         ui.Hex("#ffffff"),
-		SuccessSurface:            ui.Hex("#eaf7ee"),
-		SuccessSurfaceForeground:  ui.Hex("#166b32"),
-		Warning:                   ui.Hex("#e07b00"),
-		WarningForeground:         ui.Hex("#ffffff"),
-		WarningSurface:            ui.RGBA(224, 123, 0, 0.12),
-		WarningSurfaceForeground:  ui.Hex("#914e00"),
-		Destructive:               ui.Hex("#e03131"),
-		DestructiveForeground:     ui.Hex("#ffffff"),
-		DestructiveSurface:        ui.RGBA(224, 49, 49, 0.10),
-		DestructiveSurfaceFg:      ui.Hex("#b42020"),
-		ProgressSurface:           ui.Hex("#ebf4ff"),
-		ProgressSurfaceForeground: ui.Hex("#0867ce"),
-		ChartDown:                 ui.Hex("#0b7fff"),
-		ChartUp:                   ui.Hex("#1e8a3e"),
+		Foreground:                style.Hex("#171717"),
+		ForegroundSubtle:          style.RGBA(23, 23, 23, 0.70),
+		ForegroundSubtlest:        style.RGBA(23, 23, 23, 0.42),
+		ForegroundInverse:         style.Hex("#ffffff"),
+		Brand:                     style.Hex("#000000"),
+		Primary:                   style.Hex("#000000"),
+		PrimaryForeground:         style.Hex("#ffffff"),
+		Secondary:                 style.Hex("#e6e6e6"),
+		Accent:                    style.Hex("#3B82F6"),
+		AccentForeground:          style.Hex("#FFFFFF"),
+		AccentSurface:             style.Hex("#ebf4ff"),
+		IconBlue:                  style.Hex("#0066dd"),
+		IconPurple:                style.Hex("#9e77ed"),
+		Success:                   style.Hex("#1e8a3e"),
+		SuccessForeground:         style.Hex("#ffffff"),
+		SuccessSurface:            style.Hex("#eaf7ee"),
+		SuccessSurfaceForeground:  style.Hex("#166b32"),
+		Warning:                   style.Hex("#e07b00"),
+		WarningForeground:         style.Hex("#ffffff"),
+		WarningSurface:            style.RGBA(224, 123, 0, 0.12),
+		WarningSurfaceForeground:  style.Hex("#914e00"),
+		Destructive:               style.Hex("#e03131"),
+		DestructiveForeground:     style.Hex("#ffffff"),
+		DestructiveSurface:        style.RGBA(224, 49, 49, 0.10),
+		DestructiveSurfaceFg:      style.Hex("#b42020"),
+		ProgressSurface:           style.Hex("#ebf4ff"),
+		ProgressSurfaceForeground: style.Hex("#0867ce"),
+		ChartDown:                 style.Hex("#0b7fff"),
+		ChartUp:                   style.Hex("#1e8a3e"),
 	}
 }
 
+// For returns the concrete light or dark palette, for colors mixed or blended per frame (which
+// the adaptive palette would turn into new light/dark pairs each time).
+func For(dark bool) Palette {
+	if dark {
+		return darkPalette()
+	}
+	return lightPalette()
+}
+
+var (
+	lightPalette = sync.OnceValue(Light)
+	darkPalette  = sync.OnceValue(Dark)
+)
+
+// Colors returns the palette whose every color follows the window's appearance: the light
+// palette's color while the window is light and the dark one's while it is dark, chosen as it
+// paints (style.LightDark). Styles given these colors follow the theme without a binding.
+func Colors() Palette { return adaptive() }
+
+var adaptive = sync.OnceValue(func() Palette {
+	light, dark := lightPalette(), darkPalette()
+	var out Palette
+	lv, dv, ov := reflect.ValueOf(light), reflect.ValueOf(dark), reflect.ValueOf(&out).Elem()
+	colorType := reflect.TypeFor[style.Color]()
+	for i := range ov.NumField() {
+		if ov.Field(i).Type() != colorType {
+			continue
+		}
+		ov.Field(i).Set(reflect.ValueOf(style.LightDark(lv.Field(i).Interface().(style.Color), dv.Field(i).Interface().(style.Color))))
+	}
+	return out
+})
+
 // Dark returns the dark theme palette.
 func Dark() Palette {
-	bdr := ui.RGBA(255, 255, 255, 0.10)
-	bdrHover := ui.RGBA(255, 255, 255, 0.15)
+	bdr := style.RGBA(255, 255, 255, 0.10)
+	bdrHover := style.RGBA(255, 255, 255, 0.15)
 	return Palette{
 		Dark:                      true,
-		Background:                ui.Hex("#161616"),
-		BackgroundAlt:             ui.Hex("#2b2b2b"),
-		Header:                    ui.Hex("#161616"),
-		Panel:                     ui.Hex("#202020"),
-		Sidebar:                   ui.Hex("#2B2B2B"),
-		Surface:                   ui.RGBA(255, 255, 255, 0.05),
-		SurfaceHover:              ui.RGBA(255, 255, 255, 0.10),
-		Card:                      ui.Hex("#2b2b2b"),
-		CardSelected:              ui.Hex("#363636"),
+		Background:                style.Hex("#161616"),
+		BackgroundAlt:             style.Hex("#2b2b2b"),
+		Header:                    style.Hex("#161616"),
+		Panel:                     style.Hex("#202020"),
+		Sidebar:                   style.Hex("#2B2B2B"),
+		Surface:                   style.RGBA(255, 255, 255, 0.05),
+		SurfaceHover:              style.RGBA(255, 255, 255, 0.10),
+		Card:                      style.Hex("#2b2b2b"),
+		CardSelected:              style.Hex("#363636"),
 		CardBorder:                bdr,
-		Popover:                   ui.Hex("#2b2b2b"),
-		PopoverHead:               ui.Hex("#202020"),
+		Popover:                   style.Hex("#2b2b2b"),
+		PopoverHead:               style.Hex("#202020"),
 		PopoverBdr:                bdr,
-		Menu:                      ui.Hex("#2b2b2b"),
-		MenuHover:                 ui.Hex("#363636"),
-		Input:                     ui.Hex("#2b2b2b"),
-		InputFocused:              ui.Hex("#2b2b2b"),
+		Menu:                      style.Hex("#2b2b2b"),
+		MenuHover:                 style.Hex("#363636"),
+		Input:                     style.Hex("#2b2b2b"),
+		InputFocused:              style.Hex("#2b2b2b"),
 		InputBorder:               bdr,
-		Hover:                     ui.RGBA(255, 255, 255, 0.06),
-		Selected:                  ui.RGBA(255, 255, 255, 0.10),
-		NavActive:                 ui.Hex("#383838"),
-		Tab:                       ui.Hex("#202020"),
-		TabActive:                 ui.Hex("#161616"),
+		Hover:                     style.RGBA(255, 255, 255, 0.06),
+		Selected:                  style.RGBA(255, 255, 255, 0.10),
+		NavActive:                 style.Hex("#383838"),
+		Tab:                       style.Hex("#202020"),
+		TabActive:                 style.Hex("#161616"),
 		TabBorder:                 bdr,
-		Tag:                       ui.Hex("#363636"),
-		ToggleOff:                 ui.RGBA(255, 255, 255, 0.22),
+		Tag:                       style.Hex("#363636"),
+		ToggleOff:                 style.RGBA(255, 255, 255, 0.22),
 		Border:                    bdr,
 		BorderHover:               bdrHover,
-		Foreground:                ui.Hex("#f5f5f5"),
-		ForegroundSubtle:          ui.RGBA(212, 212, 212, 0.65),
-		ForegroundSubtlest:        ui.RGBA(212, 212, 212, 0.35),
-		ForegroundInverse:         ui.Hex("#000000"),
-		Brand:                     ui.Hex("#ffffff"),
-		Primary:                   ui.Hex("#ffffff"),
-		PrimaryForeground:         ui.Hex("#000000"),
-		Secondary:                 ui.Hex("#363636"),
-		Accent:                    ui.Hex("#3B82F6"),
-		AccentForeground:          ui.Hex("#FFFFFF"),
-		AccentSurface:             ui.Hex("#001d3d"),
-		IconBlue:                  ui.Hex("#4099ff"),
-		IconPurple:                ui.Hex("#7b5ce5"),
-		Success:                   ui.Hex("#46bf72"),
-		SuccessForeground:         ui.Hex("#000000"),
-		SuccessSurface:            ui.RGBA(70, 191, 114, 0.16),
-		SuccessSurfaceForeground:  ui.Hex("#87d9a4"),
-		Warning:                   ui.Hex("#ff8a30"),
-		WarningForeground:         ui.Hex("#000000"),
-		WarningSurface:            ui.RGBA(255, 138, 48, 0.16),
-		WarningSurfaceForeground:  ui.Hex("#ffa159"),
-		Destructive:               ui.Hex("#ff5c5c"),
-		DestructiveForeground:     ui.Hex("#ffffff"),
-		DestructiveSurface:        ui.RGBA(255, 92, 92, 0.16),
-		DestructiveSurfaceFg:      ui.Hex("#ff8585"),
-		ProgressSurface:           ui.RGBA(70, 130, 240, 0.16),
-		ProgressSurfaceForeground: ui.Hex("#8fc0ff"),
-		ChartDown:                 ui.Hex("#4099ff"),
-		ChartUp:                   ui.Hex("#46bf72"),
+		Foreground:                style.Hex("#f5f5f5"),
+		ForegroundSubtle:          style.RGBA(212, 212, 212, 0.65),
+		ForegroundSubtlest:        style.RGBA(212, 212, 212, 0.35),
+		ForegroundInverse:         style.Hex("#000000"),
+		Brand:                     style.Hex("#ffffff"),
+		Primary:                   style.Hex("#ffffff"),
+		PrimaryForeground:         style.Hex("#000000"),
+		Secondary:                 style.Hex("#363636"),
+		Accent:                    style.Hex("#3B82F6"),
+		AccentForeground:          style.Hex("#FFFFFF"),
+		AccentSurface:             style.Hex("#001d3d"),
+		IconBlue:                  style.Hex("#4099ff"),
+		IconPurple:                style.Hex("#7b5ce5"),
+		Success:                   style.Hex("#46bf72"),
+		SuccessForeground:         style.Hex("#000000"),
+		SuccessSurface:            style.RGBA(70, 191, 114, 0.16),
+		SuccessSurfaceForeground:  style.Hex("#87d9a4"),
+		Warning:                   style.Hex("#ff8a30"),
+		WarningForeground:         style.Hex("#000000"),
+		WarningSurface:            style.RGBA(255, 138, 48, 0.16),
+		WarningSurfaceForeground:  style.Hex("#ffa159"),
+		Destructive:               style.Hex("#ff5c5c"),
+		DestructiveForeground:     style.Hex("#ffffff"),
+		DestructiveSurface:        style.RGBA(255, 92, 92, 0.16),
+		DestructiveSurfaceFg:      style.Hex("#ff8585"),
+		ProgressSurface:           style.RGBA(70, 130, 240, 0.16),
+		ProgressSurfaceForeground: style.Hex("#8fc0ff"),
+		ChartDown:                 style.Hex("#4099ff"),
+		ChartUp:                   style.Hex("#46bf72"),
 	}
 }
 
@@ -291,13 +326,15 @@ func BuildUITheme(p Palette, uiFontSize float32) *ui.Theme {
 	return &copyTheme
 }
 
-// BuildTableTheme returns a cached table-styled ui.Theme variant matching p.
-func BuildTableTheme(p Palette, base *ui.Theme) *ui.Theme {
-	fontSize := float32(14)
-	if base != nil && base.FontSize >= 12 && base.FontSize <= 18 {
-		fontSize = base.FontSize
-	}
-	key := uiThemeCacheKey{dark: p.Dark, fontSize: fontSize, table: true}
+// BuildUIThemes returns the light and dark MyGo themes for the app's palettes at uiFontSize.
+func BuildUIThemes(uiFontSize float32) (light, dark *ui.Theme) {
+	return BuildUITheme(Light(), uiFontSize), BuildUITheme(Dark(), uiFontSize)
+}
+
+// BuildTableTheme returns a cached table-styled ui.Theme variant of the light or dark palette.
+func BuildTableTheme(dark bool, uiFontSize float32) *ui.Theme {
+	fontSize := clampBase(uiFontSize)
+	key := uiThemeCacheKey{dark: dark, fontSize: fontSize, table: true}
 	uiThemeMu.RLock()
 	cached := uiThemeCache[key]
 	uiThemeMu.RUnlock()
@@ -305,6 +342,10 @@ func BuildTableTheme(p Palette, base *ui.Theme) *ui.Theme {
 		return cached
 	}
 
+	p := Light()
+	if dark {
+		p = Dark()
+	}
 	uiBase := BuildUITheme(p, fontSize)
 	uiThemeMu.Lock()
 	defer uiThemeMu.Unlock()
@@ -332,29 +373,48 @@ func MonoFont() string {
 	}
 }
 
-// TypeScale derives application UI font token sizes from base UI font size.
+// TypeScale is the application's typography hierarchy. Each size is a function that a style
+// attribute binds (style.FontSize(s.SM)), so text follows the UI font size setting in place.
 type TypeScale struct {
-	Base          float32
-	XL            float32
-	LG            float32
-	Caption       float32
-	SM            float32
-	XS            float32
-	SettingsTitle float32
+	Base          func() float32
+	XL            func() float32
+	LG            func() float32
+	Caption       func() float32
+	SM            func() float32
+	XS            func() float32
+	SettingsTitle func() float32
 }
 
-// Scale returns the typography hierarchy anchored at base (default 14px).
-func Scale(base float32) TypeScale {
-	if base < 12 || base > 18 {
-		base = 14
+// NewScale returns the typography hierarchy anchored at the base size base returns (default 14px),
+// following it wherever a binding reads a size.
+func NewScale(base func() float32) TypeScale {
+	at := func(d float32) func() float32 {
+		return func() float32 { return clampBase(base()) + d }
 	}
 	return TypeScale{
-		Base:          base,
-		XL:            base + 4,
-		LG:            base + 2,
-		Caption:       base - 1,
-		SM:            base - 2,
-		XS:            base - 4,
-		SettingsTitle: base + 10,
+		Base:          at(0),
+		XL:            at(4),
+		LG:            at(2),
+		Caption:       at(-1),
+		SM:            at(-2),
+		XS:            at(-4),
+		SettingsTitle: at(10),
 	}
+}
+
+// Scale returns the typography hierarchy fixed at base (default 14px).
+func Scale(base float32) TypeScale {
+	return NewScale(func() float32 { return base })
+}
+
+// Plus returns the size d DIPs larger than size, following it.
+func Plus(size func() float32, d float32) func() float32 {
+	return func() float32 { return size() + d }
+}
+
+func clampBase(base float32) float32 {
+	if base < 12 || base > 18 {
+		return 14
+	}
+	return base
 }

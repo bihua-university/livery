@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
@@ -13,107 +14,191 @@ import (
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
-// Rules renders custom override rules and active sing-box routing rules.
-func Rules(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	a.SyncRulesForView()
+// rulesShown is what the routing rules card shows in place of its list.
+type rulesShown uint8
 
-	ui.Column(c).Fill().Padding(16).Gap(12).MinHeight(0).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.SearchField(c.Key("rule-search"), &a.RuleSearch).
+const (
+	rulesShowList rulesShown = iota
+	rulesLoading
+	rulesEmpty
+)
+
+// Rules renders custom override rules and active sing-box routing rules.
+func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	// The page loads the rules it shows while it shows them, and again as they go stale.
+	ui.WatchFunc(a.Rev, func(_, _ uint64) {
+		if a.SyncRulesForView() {
+			a.Touch()
+		}
+	}, nil)
+
+	ui.Column().Style(pageStyle).Children(func() {
+		ui.Row().Style(toolbarStyle).Children(func() {
+			search, commit := components.Field(a, &a.RuleSearch)
+			ui.SearchField(search).OnChange(commit).
 				Placeholder(a.Tr("搜索规则类型、内容或出站...", "Search rule type, pattern, or outbound...")).
-				Width(280)
-			ui.Spacer(c)
-			if components.IconActionButton(c, p, icons.Refresh, a.Tr("刷新规则", "Refresh Rules")).Disabled(a.RulesLoading).Clicked() {
-				a.RefreshRulesNow()
-			}
-			if components.PrimaryActionButton(c, p, s, icons.Plus, a.Tr("添加自定义规则", "Add Custom Rule")).Clicked() {
+				Key("rule-search").Style(s.Width(280))
+			ui.Spacer()
+			components.IconActionButton(p, icons.Refresh, a.Tr("刷新规则", "Refresh Rules")).
+				Disabled(live(a, func() bool { return a.RulesLoading })).
+				OnClick(a.Act(a.RefreshRulesNow))
+			components.PrimaryActionButton(p, ts, icons.Plus, a.Tr("添加自定义规则", "Add Custom Rule")).OnClick(a.Act(func() {
 				a.DraftRuleType = "domain_suffix"
 				a.DraftRulePat = ""
 				a.DraftRuleOut = "direct"
 				a.DraftRulePrep = true
 				a.ShowRuleModal = true
-			}
+			}))
 		})
 
-		if len(a.SettingsData.CustomRules) > 0 {
-			components.Card(c, p, func() {
-				components.SectionHeader(c, p, s, a.Tr("自定义覆写规则", "Custom Override Rules"), func() {
-					ui.Text(c, fmt.Sprintf("%d", len(a.SettingsData.CustomRules))).FontSize(s.XS).Font(theme.MonoFont()).TextColor(p.ForegroundSubtle)
+		ui.Show(live(a, func() bool { return len(a.SettingsData.CustomRules) > 0 }), func() {
+			customRulesCard(a, p, ts)
+		})
+
+		filtered := ui.NewMemoFunc(live(a, func() []model.RuleEntry { return filteredRules(a) }), nil)
+		ui.Column().Style(
+			s.Grow(1),
+			s.MinHeight(0),
+			s.Background(p.Card),
+			s.BorderWidth(1),
+			s.BorderColor(p.CardBorder),
+			s.Radius(theme.RadiusXL),
+			s.Overflow(s.Clip),
+		).Children(func() {
+			ui.Row().Style(
+				s.Padding(10, 14),
+				s.Gap(8),
+				s.Background(p.PopoverHead),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(p.Border),
+			).Children(func() {
+				ui.Text(a.Tr("生效路由规则", "Active Routing Rules")).Style(s.FontSize(ts.SM), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1))
+				ui.Show(live(a, func() bool { return a.RulesLoading && a.IsRulesLoaded() }), func() {
+					ui.Spinner().Style(s.FontSize(13), s.TextColor(p.Primary)).Label(a.Tr("正在刷新规则", "Refreshing rules"))
 				})
-				ui.Column(c).Gap(6).Children(func() {
-					for i, cr := range a.SettingsData.CustomRules {
-						idx := i
-						r := cr
-						ui.Row(c.Key("crule-"+r.ID)).
-							Background(p.Surface).
-							Border(1, p.Border).
-							Radius(theme.RadiusLG).
-							Padding(6, 10).
-							Gap(10).
-							AlignItems(ui.Center).
-							Children(func() {
-								en := r.Enabled
-								if components.Toggle(c.Key("crule-sw-"+r.ID), p, &en).Label(r.Pattern).Changed() {
-									a.SettingsData.CustomRules[idx].Enabled = en
-									_ = a.PM.SaveSettings(a.SettingsData)
-									a.ReloadRulesFromActiveProfile()
-									a.ApplyProfileChanges()
-								}
-								prio := a.Tr("前置", "Prepend")
-								if !r.Prepend {
-									prio = a.Tr("追加", "Append")
-								}
-								components.TagChip(c, p, s, prio)
-								components.TagChip(c, p, s, r.MatchType)
-								ui.Text(c, r.Pattern).FontSize(s.SM).Font(theme.MonoFont()).TextColor(p.Foreground).Grow(1).SingleLine()
-								ui.Text(c, "→ "+r.Outbound).FontSize(s.SM).Font(theme.MonoFont()).TextColor(p.IconBlue).SingleLine()
-								components.IconActionButton(c, p, icons.Trash, a.Tr("删除", "Delete")).OnClick(func() {
-									a.DeleteCustomRuleAt(idx)
-								})
-							})
-					}
+				ui.Show(live(a, a.IsRulesLoaded), func() {
+					ui.Text(func() string { return fmt.Sprintf("%d %s", len(filtered.Get()), a.Tr("条", "rules")) }).
+						Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle))
 				})
 			})
+			ui.DynamicOn(live(a, func() rulesShown {
+				switch {
+				case a.RulesLoading && !a.IsRulesLoaded():
+					return rulesLoading
+				case len(filteredRules(a)) == 0:
+					return rulesEmpty
+				}
+				return rulesShowList
+			}), func(shown rulesShown) {
+				switch shown {
+				case rulesLoading:
+					components.LoadingState(p, ts,
+						a.Tr("正在加载分流规则...", "Loading routing rules..."),
+						a.Tr("按需读取当前配置与核心生效规则", "Loading active profile and core rules on demand"))
+				case rulesEmpty:
+					components.EmptyState(p, ts, icons.Rules, a.Tr("暂无匹配规则", "No matching rules"), "", nil)
+				default:
+					rulesList(a, p, ts, filtered)
+				}
+			})
+		})
+	})
+}
+
+// ruleRow is a routing rule as the list shows it, keyed by what it matches and how many equal
+// rules came before it, so that filtering keeps the rows of the rules that stay.
+type ruleRow struct {
+	key  string
+	rule model.RuleEntry
+}
+
+func rulesList(a *app.App, p theme.Palette, ts theme.TypeScale, filtered *ui.Memo[[]model.RuleEntry]) {
+	rows := func() []ruleRow {
+		rules := filtered.Get()
+		out := make([]ruleRow, len(rules))
+		seen := make(map[model.RuleEntry]int, len(rules))
+		for i, r := range rules {
+			out[i] = ruleRow{fmt.Sprintf("%s-%s-%s-%d", r.Type, r.Payload, r.Proxy, seen[r]), r}
+			seen[r]++
 		}
-
-		filtered := filteredRules(a)
-		ui.Column(c).Grow(1).MinHeight(0).Background(p.Card).Border(1, p.CardBorder).Radius(theme.RadiusXL).Clip().Children(func() {
-			ui.Row(c).Padding(10, 14).Gap(8).Background(p.PopoverHead).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.Tr("生效路由规则", "Active Routing Rules")).FontSize(s.SM).FontWeight(600).TextColor(p.Foreground).Grow(1)
-				if a.RulesLoading && a.IsRulesLoaded() {
-					ui.Spinner(c).FontSize(13).TextColor(p.Primary).Label(a.Tr("正在刷新规则", "Refreshing rules"))
-				}
-				if a.IsRulesLoaded() {
-					ui.Text(c, fmt.Sprintf("%d %s", len(filtered), a.Tr("条", "rules"))).
-						FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtle)
-				}
-			})
-			if a.RulesLoading && !a.IsRulesLoaded() {
-				components.LoadingState(c, p, s,
-					a.Tr("正在加载分流规则...", "Loading routing rules..."),
-					a.Tr("按需读取当前配置与核心生效规则", "Loading active profile and core rules on demand"))
-				return
+		return out
+	}
+	key := func(r ruleRow) string { return r.key }
+	mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
+	ui.List(rows, key, func(row ruleRow, _ ui.ListRow) {
+		r := row.rule
+		ui.Row().Style(s.Padding(7, 14), s.Gap(10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Border)).Children(func() {
+			components.TagChip(p, ts, r.Type).Style(s.NoShrink(true))
+			ui.Text(r.Payload).Style(mono, s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0))
+			outColor := p.IconBlue
+			if strings.EqualFold(r.Proxy, "direct") {
+				outColor = p.Success
+			} else if strings.EqualFold(r.Proxy, "reject") || strings.EqualFold(r.Proxy, "block") {
+				outColor = p.Destructive
 			}
-			if len(filtered) == 0 {
-				components.EmptyState(c, p, s, icons.Rules, a.Tr("暂无匹配规则", "No matching rules"), "", nil)
-				return
-			}
-			a.RuleListState.Key = func(i int) any { return fmt.Sprintf("%d-%s-%s", i, filtered[i].Type, filtered[i].Payload) }
-			ui.List(c.Key("rules-list"), &a.RuleListState, len(filtered), func(i int) {
-				r := filtered[i]
-				ui.Row(c).Padding(7, 14).Gap(10).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
-					components.TagChip(c, p, s, r.Type).Shrink(0)
-					ui.Text(c, r.Payload).FontSize(s.SM).Font(theme.MonoFont()).TextColor(p.Foreground).Grow(1).MinWidth(0).SingleLine()
-					outColor := p.IconBlue
-					if strings.EqualFold(r.Proxy, "direct") {
-						outColor = p.Success
-					} else if strings.EqualFold(r.Proxy, "reject") || strings.EqualFold(r.Proxy, "block") {
-						outColor = p.Destructive
-					}
-					ui.Text(c, r.Proxy).FontSize(s.SM).Font(theme.MonoFont()).FontWeight(500).TextColor(outColor).SingleLine()
-				})
-			}).Grow(1)
+			ui.Text(r.Proxy).Style(mono, s.FontWeight(s.Medium), s.TextColor(outColor))
 		})
+	}).Key("rules-list").Style(s.Grow(1))
+}
+
+func customRulesCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	components.Card(p, func() {
+		components.SectionHeader(p, ts, a.Tr("自定义覆写规则", "Custom Override Rules"), func() {
+			ui.Text(live(a, func() string { return fmt.Sprintf("%d", len(a.SettingsData.CustomRules)) })).
+				Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtle))
+		})
+		ui.Column().Style(s.Gap(6)).Children(func() {
+			ui.For(live(a, func() []ruleRowCustom {
+				out := make([]ruleRowCustom, len(a.SettingsData.CustomRules))
+				for i, r := range a.SettingsData.CustomRules {
+					out[i] = ruleRowCustom{i, r}
+				}
+				return out
+			}), func(r ruleRowCustom) string { return r.rule.ID }, func(r ruleRowCustom) {
+				customRuleRow(a, p, ts, r)
+			})
+		})
+	})
+}
+
+// ruleRowCustom is a custom rule with its place among them.
+type ruleRowCustom struct {
+	index int
+	rule  model.CustomRule
+}
+
+func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, cr ruleRowCustom) {
+	r, idx := cr.rule, cr.index
+	mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
+	ui.Row().Key("crule-"+r.ID).Style(
+		s.Background(p.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(p.Border),
+		s.Radius(theme.RadiusLG),
+		s.Padding(6, 10),
+		s.Gap(10),
+	).Children(func() {
+		enabled := ui.NewSignal(r.Enabled)
+		components.Toggle(p, enabled).Key("crule-sw-" + r.ID).Label(r.Pattern).OnChange(a.Act(func() {
+			if idx >= len(a.SettingsData.CustomRules) || a.SettingsData.CustomRules[idx].ID != r.ID {
+				return
+			}
+			a.SettingsData.CustomRules[idx].Enabled = enabled.Peek()
+			_ = a.PM.SaveSettings(a.SettingsData)
+			a.ReloadRulesFromActiveProfile()
+			a.ApplyProfileChanges()
+		}))
+		prio := a.Tr("前置", "Prepend")
+		if !r.Prepend {
+			prio = a.Tr("追加", "Append")
+		}
+		components.TagChip(p, ts, prio)
+		components.TagChip(p, ts, r.MatchType)
+		ui.Text(r.Pattern).Style(mono, s.TextColor(p.Foreground), s.Grow(1))
+		ui.Text("→ "+r.Outbound).Style(mono, s.TextColor(p.IconBlue))
+		components.IconActionButton(p, icons.Trash, a.Tr("删除", "Delete")).OnClick(a.Act(func() {
+			a.DeleteCustomRuleAt(idx)
+		}))
 	})
 }
 

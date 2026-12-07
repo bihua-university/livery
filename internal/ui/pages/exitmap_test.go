@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
@@ -49,9 +50,7 @@ func exitMapApp(t testing.TB) *app.App {
 }
 
 func exitMapTester(a *app.App) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		ExitMap(c, a, theme.Light(), theme.Scale(14))
-	}, 960, 700)
+	return pageTester(a, ExitMap, 960, 700)
 }
 
 func TestExitMapListsTheExitsInUse(t *testing.T) {
@@ -131,7 +130,8 @@ func TestExitMapPansZoomsAndResets(t *testing.T) {
 	cx, cy := box.X+box.W/2, box.Y+box.H/2
 
 	// Pinching zooms about the pointer.
-	tester.Pinch(cx, cy, 2)
+	center := ui.Point{X: cx, Y: cy}
+	tester.Pinch(center, 2)
 	if z := a.Map.Camera.Zoom; z < 1.99 || z > 2.01 {
 		t.Fatalf("after pinching to twice the size, zoom = %.3f", z)
 	}
@@ -140,9 +140,9 @@ func TestExitMapPansZoomsAndResets(t *testing.T) {
 	}
 
 	// Dragging right shows what lies west; dragging down, what lies north.
-	tester.Press(cx, cy)
-	tester.Move(cx+60, cy+30)
-	tester.Release(cx+60, cy+30)
+	tester.Press(center, 0)
+	tester.MoveTo(ui.Point{X: cx + 60, Y: cy + 30})
+	tester.Release(ui.Point{X: cx + 60, Y: cy + 30})
 	if a.Map.Camera.DLon >= 0 || a.Map.Camera.DLat <= 0 {
 		t.Fatalf("after dragging right and down, camera = %+v, want it moved west and north", a.Map.Camera)
 	}
@@ -153,8 +153,8 @@ func TestExitMapPansZoomsAndResets(t *testing.T) {
 	// A press that does not move pans nothing.
 	tester.Advance(time.Second)
 	before := a.Map.Camera
-	tester.Press(cx, cy)
-	tester.Release(cx, cy)
+	tester.Press(center, 0)
+	tester.Release(center)
 	if a.Map.Camera != before {
 		t.Fatalf("a click moved the camera from %+v to %+v", before, a.Map.Camera)
 	}
@@ -188,15 +188,13 @@ func TestExitMapDoubleClickResetsTheView(t *testing.T) {
 		t.Fatal("map not found")
 	}
 	cx, cy := box.X+box.W/2, box.Y+box.H/2
-	tester.Pinch(cx, cy, 3)
+	center := ui.Point{X: cx, Y: cy}
+	tester.Pinch(center, 3)
 	if a.Map.Camera.IsZero() {
 		t.Fatal("pinching should have moved the camera")
 	}
 	tester.Advance(time.Second)
-	for range 2 {
-		tester.Press(cx, cy)
-		tester.Release(cx, cy)
-	}
+	tester.ClickCount(center, 2)
 	if !a.Map.Camera.IsZero() {
 		t.Fatalf("after a double click, camera = %+v, want the view reset", a.Map.Camera)
 	}
@@ -255,9 +253,7 @@ func TestExitMapPaintsLandAndAnArcForEachExit(t *testing.T) {
 func TestOverviewShowsTheExitMapAndOpensItsPage(t *testing.T) {
 	a := exitMapApp(t)
 	a.Page = app.PageOverview
-	tester := ui.NewTester(func(c *ui.Context) {
-		Overview(c, a, theme.Light(), theme.Scale(14))
-	}, 1040, 720)
+	tester := pageTester(a, Overview, 1040, 720)
 	if !tester.HasText("出口地图") || !tester.HasText("2 个出口") {
 		t.Fatal("the overview should show the exit map card with its count of exits")
 	}
@@ -274,9 +270,7 @@ func TestOverviewShowsTheExitMapAndOpensItsPage(t *testing.T) {
 
 func TestOverviewDropsTheExitMapWhenTooNarrowForThreeCards(t *testing.T) {
 	a := exitMapApp(t)
-	tester := ui.NewTester(func(c *ui.Context) {
-		Overview(c, a, theme.Light(), theme.Scale(14))
-	}, 780, 720)
+	tester := pageTester(a, Overview, 780, 720)
 	if tester.HasText("出口地图") {
 		t.Fatal("at the window's least width the overview should keep to the chart and the groups")
 	}
@@ -285,13 +279,23 @@ func TestOverviewDropsTheExitMapWhenTooNarrowForThreeCards(t *testing.T) {
 	}
 }
 
-// builtView is a tester of a view that counts how often the view is built.
-func builtView(a *app.App, view func(*ui.Context, *app.App), w, h int) (*ui.Tester, *int) {
-	builds := new(int)
-	return ui.NewTester(func(c *ui.Context) { *builds++; view(c, a) }, w, h), builds
+// madeAndBound returns how many elements the tester's window made and how many bindings and
+// effects ran, so far: a frame that only moves a drawing makes and runs none.
+func madeAndBound(tester *ui.Tester) (made, bound int) {
+	st := tester.Stats()
+	return st.Made, st.Bindings
 }
 
-func exitMapView(c *ui.Context, a *app.App) { ExitMap(c, a, theme.Light(), theme.Scale(14)) }
+// exitMapPage is a tester of the map page about the size the window gives it.
+func exitMapPage(a *app.App) *ui.Tester { return pageTester(a, ExitMap, 996, 696) }
+
+// overviewRowTester shows the overview's bottom row, which holds the small exit map between the
+// traffic chart and the proxy groups, apart from the controls above it.
+func overviewRowTester(a *app.App) *ui.Tester {
+	return pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { overviewBottomRow(a, p, ts) })
+	}, 1040, 400)
+}
 
 func TestOverviewIsNotBuiltAgainForItsMap(t *testing.T) {
 	// Traffic shifts between exits with every sync of the core. The overview's small map shows
@@ -300,23 +304,20 @@ func TestOverviewIsNotBuiltAgainForItsMap(t *testing.T) {
 	start := time.Now()
 	liveTraffic(a, start, 1, 0.5)
 	liveTraffic(a, start.Add(time.Second), 2, 0.5)
-	// The row that holds the map, apart from the controls above it.
-	tester, builds := builtView(a, func(c *ui.Context, a *app.App) {
-		ui.Column(c).Fill().Children(func() { overviewBottomRow(c, a, theme.Light(), theme.Scale(14)) })
-	}, 1040, 400)
+	tester := overviewRowTester(a)
 	tester.Advance(3 * time.Second)
 	if !tester.HasText("出口地图") {
 		t.Fatal("the row should hold the exit map card")
 	}
 
-	liveTraffic(a, start.Add(2*time.Second), 3, 0.9)
-	tester.Frame() // the frame the sync builds
-	*builds = 0
+	a.UpdateUI(func() { liveTraffic(a, start.Add(2*time.Second), 3, 0.9) })
+	tester.Frame() // the frame the sync wakes
+	made, bound := madeAndBound(tester)
 	tester.Advance(2 * time.Second)
-	if *builds != 0 {
-		t.Fatalf("the overview's bottom row was built %d more times after the sync's own frame", *builds)
+	if m, b := madeAndBound(tester); m != made || b != bound {
+		t.Fatalf("the overview's bottom row made %d elements and ran %d bindings after the sync's own frame", m-made, b-bound)
 	}
-	if tester.FramePending() {
+	if animating(tester) {
 		t.Fatal("the overview's map should ask for no frames of its own")
 	}
 }
@@ -326,49 +327,50 @@ func TestExitMapEasesToNewTrafficWithoutBuildingTheView(t *testing.T) {
 	start := time.Now()
 	liveTraffic(a, start, 1, 0.5)
 	liveTraffic(a, start.Add(time.Second), 2, 0.5)
-	tester, builds := builtView(a, exitMapView, 996, 696)
+	tester := exitMapPage(a)
 	tester.Advance(3 * time.Second)
 
-	liveTraffic(a, start.Add(2*time.Second), 3, 0.9)
-	tester.Frame() // the frame the sync builds
-	if !tester.FramePending() {
+	a.UpdateUI(func() { liveTraffic(a, start.Add(2*time.Second), 3, 0.9) })
+	tester.Frame() // the frame the sync wakes
+	if !tester.FrameRequested() {
 		t.Fatal("the arcs should be on their way to their new weights")
 	}
-	// The tester settles a frame it is asked for by building; from here on frames come as a
-	// window's do, and those that only move a drawing only paint.
-	*builds = 0
+	// Frames that only move a drawing only paint.
+	made, bound := madeAndBound(tester)
 	tester.Advance(2 * time.Second)
-	if *builds != 0 {
-		t.Fatalf("the map page was built %d times while its arcs eased: they should ease in frames that only paint", *builds)
+	if m, b := madeAndBound(tester); m != made || b != bound {
+		t.Fatalf("the map page made %d elements and ran %d bindings while its arcs eased: they should ease in frames that only paint", m-made, b-bound)
 	}
-	if !tester.FramePending() {
+	if !animating(tester) {
 		t.Fatal("with traffic flowing the dots should keep moving")
 	}
 }
 
 func TestExitMapArcSlidesToANewNodeThenRests(t *testing.T) {
 	a := exitMapApp(t)
-	tester, builds := builtView(a, exitMapView, 996, 696)
+	tester := exitMapPage(a)
 	tester.Advance(3 * time.Second)
 	box, _ := tester.Find("出口地图")
 	_, before := painted(tester.Image(), box)
 
 	// Streaming switches from Los Angeles to a node in Frankfurt.
-	a.Nodes["DE Frankfurt 01"] = model.ProxyNode{Name: "DE Frankfurt 01", Type: "Trojan", Delay: 210}
-	a.Groups[1].Now = "DE Frankfurt 01"
+	a.UpdateUI(func() {
+		a.Nodes["DE Frankfurt 01"] = model.ProxyNode{Name: "DE Frankfurt 01", Type: "Trojan", Delay: 210}
+		a.Groups[1].Now = "DE Frankfurt 01"
+	})
 	tester.Frame()
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("the arc should be sliding to its new end")
 	}
-	*builds = 0
+	made, bound := madeAndBound(tester)
 	tester.Advance(app.GlideTime / 2)
 	_, midway := painted(tester.Image(), box)
 	tester.Advance(2 * time.Second)
-	if tester.FramePending() {
+	if animating(tester) {
 		t.Fatal("the arc should rest once it arrived")
 	}
-	if *builds != 0 {
-		t.Fatalf("the map page was built %d times while the arc slid", *builds)
+	if m, b := madeAndBound(tester); m != made || b != bound {
+		t.Fatalf("the map page made %d elements and ran %d bindings while the arc slid", m-made, b-bound)
 	}
 	_, after := painted(tester.Image(), box)
 	if before == 0 || midway == 0 || after == 0 {
@@ -416,15 +418,15 @@ func TestExitMapComesToRestWhileNothingFlows(t *testing.T) {
 	} {
 		a := exitMapApp(t)
 		tc.setup(a)
-		tester, builds := builtView(a, exitMapView, 996, 696)
+		tester := exitMapPage(a)
 		tester.Advance(3 * time.Second)
-		if tester.FramePending() {
+		if animating(tester) {
 			t.Fatalf("%s: the map should come to rest", tc.name)
 		}
-		*builds = 0
+		made, bound := madeAndBound(tester)
 		tester.Advance(5 * time.Second)
-		if *builds != 0 {
-			t.Fatalf("%s: an idle map was built %d times in five seconds", tc.name, *builds)
+		if m, b := madeAndBound(tester); m != made || b != bound {
+			t.Fatalf("%s: an idle map made %d elements and ran %d bindings in five seconds", tc.name, m-made, b-bound)
 		}
 		box, _ := tester.Find("出口地图")
 		if _, tinted := painted(tester.Image(), box); tinted < 200 && a.CoreInfo.Status == model.CoreRunning {

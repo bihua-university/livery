@@ -14,7 +14,6 @@ import (
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
-	"github.com/bihua-university/livery/internal/theme"
 )
 
 func TestProxyGroupAccordionAnimation(t *testing.T) {
@@ -46,9 +45,7 @@ func TestProxyGroupAccordionAnimation(t *testing.T) {
 		"NodeF": {Name: "NodeF", Type: "Direct", Delay: 10},
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Proxies(c, a, theme.Light(), theme.Scale(14))
-	}, 960, 700)
+	tester := pageTester(a, Proxies, 960, 700)
 
 	// Initially Primary is expanded, Secondary is collapsed (NodeD in body should not be rendered).
 	if tester.HasText("NodeD") {
@@ -72,13 +69,13 @@ func TestProxyGroupAccordionAnimation(t *testing.T) {
 	if !ok {
 		t.Fatal("expected NodeD to be measurable mid-animation")
 	}
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("expected pending animation frame mid-expansion")
 	}
 
 	// Finish the animation and verify Secondary is settled at full height.
 	tester.Advance(1000 * time.Millisecond)
-	if tester.FramePending() {
+	if tester.FrameRequested() {
 		t.Fatal("expected animation to settle with no pending frames after 1s")
 	}
 	endNode, ok := tester.Find("NodeD")
@@ -94,8 +91,9 @@ func TestProxyGroupAccordionAnimation(t *testing.T) {
 		t.Fatal("expected Secondary to be marked collapsed after second click")
 	}
 	tester.Advance(80 * time.Millisecond)
-	if !tester.HasText("NodeD") {
-		t.Fatal("expected NodeD to remain visible inside clip while collapse animation is in progress")
+	// The body plays its exit, collapsing; the Tester lists no text of what is leaving.
+	if !tester.FrameRequested() {
+		t.Fatal("expected the group's body to be collapsing")
 	}
 
 	tester.Advance(300 * time.Millisecond)
@@ -127,9 +125,7 @@ func TestProxyGroupHeaderFullHoverAndNoInitialBox(t *testing.T) {
 		"NodeB": {Name: "NodeB", Type: "Direct", Delay: 20},
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Proxies(c, a, theme.Light(), theme.Scale(14))
-	}, 960, 700)
+	tester := pageTester(a, Proxies, 960, 700)
 
 	// Generated single-letter initial boxes ("P", "S") should not be rendered.
 	for _, txt := range tester.Texts() {
@@ -160,12 +156,12 @@ func TestProxyGroupHeaderFullHoverAndNoInitialBox(t *testing.T) {
 	leftX := int(secHeader.X + 4)
 	rightX := int(secHeader.X + secHeader.W - 4)
 
-	tester.Move(0, 0)
+	tester.MoveTo(ui.Point{})
 	baseImg := tester.Image()
 	baseLeft := baseImg.RGBAAt(leftX, sampleY)
 	baseRight := baseImg.RGBAAt(rightX, sampleY)
 
-	tester.Move(selBadge.X+selBadge.W/2, selBadge.Y+selBadge.H/2)
+	tester.MoveTo(ui.Point{X: selBadge.X + selBadge.W/2, Y: selBadge.Y + selBadge.H/2})
 	hoverImg := tester.Image()
 	hoverLeft := hoverImg.RGBAAt(leftX, sampleY)
 	hoverRight := hoverImg.RGBAAt(rightX, sampleY)
@@ -224,9 +220,7 @@ func TestFallbackGroupCanPinAndUnpinNodeInMihomo(t *testing.T) {
 		"NodeB": {Name: "NodeB", Type: "Trojan", Delay: 65},
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		Proxies(c, a, theme.Light(), theme.Scale(14))
-	}, 960, 700)
+	tester := pageTester(a, Proxies, 960, 700)
 
 	if err := tester.Click("NodeB"); err != nil {
 		t.Fatalf("Click(NodeB): %v", err)
@@ -262,4 +256,3 @@ func TestFallbackGroupCanPinAndUnpinNodeInMihomo(t *testing.T) {
 		t.Fatalf("expected Fixed cleared after unpin, got %+v", a.Groups[0])
 	}
 }
-

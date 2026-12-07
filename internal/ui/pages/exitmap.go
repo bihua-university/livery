@@ -3,9 +3,11 @@ package pages
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
@@ -16,345 +18,490 @@ import (
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
+// exitRoutesMemo follows the routes traffic leaves through. App.ExitRoutes reuses its slice from
+// call to call, so the memo keeps a copy of its own.
+func exitRoutesMemo(a *app.App) *ui.Memo[[]app.ExitRoute] {
+	return ui.NewMemoFunc(live(a, func() []app.ExitRoute { return slices.Clone(a.ExitRoutes()) }), func(x, y []app.ExitRoute) bool {
+		return reflect.DeepEqual(x, y)
+	})
+}
+
 // ExitMap renders the exit map page: the world as dots, an arc from this device to each node
 // traffic leaves through, and beside it the list of those exits.
-func ExitMap(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	routes := a.ExitRoutes()
-	ui.Column(c).Fill().Padding(16).Gap(12).MinHeight(0).Children(func() {
-		exitMapToolbar(c, a, p, s, routes)
+func ExitMap(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	routes := exitRoutesMemo(a)
+	// camera counts the user's pans and zooms, which the map follows without the App's state
+	// changing.
+	camera := ui.NewSignal(uint64(0))
+	moved := func() { camera.Set(camera.Peek() + 1) }
 
-		ui.Row(c).Grow(1).MinHeight(0).Gap(12).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).
-				Grow(1).
-				MinWidth(0).
-				MinHeight(0).
-				Background(p.Card).
-				Border(1, p.CardBorder).
-				Radius(theme.RadiusXL).
-				Clip().
-				Children(func() {
-					sc := exitMapCanvas(c, "exit-map", a, p, s, routes, p.Card, false)
-					exitMapOverlays(c, a, p, s, routes, sc)
-				})
-			exitMapList(c, a, p, s, routes)
+	ui.Column().Style(pageStyle).Children(func() {
+		exitMapToolbar(a, p, ts, routes, camera, moved)
+
+		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(12), s.Align(s.Stretch)).Children(func() {
+			ui.Column().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.MinHeight(0),
+				s.Background(p.Card),
+				s.BorderWidth(1),
+				s.BorderColor(p.CardBorder),
+				s.Radius(theme.RadiusXL),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				sc := exitMapCanvas(a, p, ts, "exit-map", routes, p.Card, false, camera, moved)
+				exitMapOverlays(a, p, ts, routes, sc)
+			})
+			exitMapList(a, p, ts, routes)
 		})
 	})
 }
 
-func exitMapToolbar(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, routes []app.ExitRoute) {
-	summary := a.Tr("出口地图画出流量从本机去往的代理出口。", "The exit map draws where traffic leaves this device for the proxy.")
-	if len(routes) > 0 {
-		summary = fmt.Sprintf(a.Tr("流量正经 %d 个出口离开 · 线越粗流量越大，光点是正在传输的数据", "Traffic leaves through %d exits · thicker arcs carry more, moving dots are data in transit"), len(routes))
-	}
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, summary).FontSize(s.SM).TextColor(p.ForegroundSubtle).Grow(1).MinWidth(0).SingleLine()
+func exitMapToolbar(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Memo[[]app.ExitRoute], camera *ui.Signal[uint64], moved func()) {
+	ui.Row().Style(s.Gap(10)).Children(func() {
+		ui.Text(func() string {
+			if n := len(routes.Get()); n > 0 {
+				return fmt.Sprintf(a.Tr("流量正经 %d 个出口离开 · 线越粗流量越大，光点是正在传输的数据", "Traffic leaves through %d exits · thicker arcs carry more, moving dots are data in transit"), n)
+			}
+			return a.Tr("出口地图画出流量从本机去往的代理出口。", "The exit map draws where traffic leaves this device for the proxy.")
+		}).Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 
-		if components.IconActionButton(c.Key("map-zoom-out"), p, icons.Minus, a.Tr("缩小", "Zoom out")).Clicked() {
-			exitMapZoom(c, a, 1/1.6)
-		}
-		if components.IconActionButton(c.Key("map-zoom-in"), p, icons.Plus, a.Tr("放大", "Zoom in")).Clicked() {
-			exitMapZoom(c, a, 1.6)
-		}
-		if components.ActionButton(c.Key("map-reset"), p, s, icons.Crosshair, a.Tr("复位视图", "Reset view")).Disabled(a.Map.Camera.IsZero()).Clicked() {
-			a.Map.Camera = geo.Camera{}
-		}
+		components.IconActionButton(p, icons.Minus, a.Tr("缩小", "Zoom out")).Key("map-zoom-out").OnClick(func() {
+			exitMapZoom(a, 1/1.6)
+			moved()
+		})
+		components.IconActionButton(p, icons.Plus, a.Tr("放大", "Zoom in")).Key("map-zoom-in").OnClick(func() {
+			exitMapZoom(a, 1.6)
+			moved()
+		})
+		components.ActionButton(p, ts, icons.Crosshair, a.Tr("复位视图", "Reset view")).Key("map-reset").
+			Disabled(func() bool {
+				camera.Get()
+				return a.Map.Camera.IsZero()
+			}).
+			OnClick(func() {
+				a.Map.Camera = geo.Camera{}
+				moved()
+			})
 	})
 }
 
 // exitMapZoom zooms the map about its middle, easing there.
-func exitMapZoom(c *ui.Context, a *app.App, factor float64) {
-	box := a.Map.Canvas.Bounds(c)
+func exitMapZoom(a *app.App, factor float64) {
+	box := a.Map.Canvas.Bounds()
 	if box.W <= 0 || box.H <= 0 {
 		return
 	}
 	a.Map.Camera.ZoomAt(exitMapFrame(a.Map.Content, box.W, box.H), 0.5, 0.5, factor)
 }
 
-// exitMapCanvas builds the map over ground and returns what it paints, so that overlays built
-// after it can ask its names to keep clear of them.
+// sceneInputs is what the exit map's scene is settled from besides its routes: other changes of
+// the App leave the map as it is, and paint nothing.
+type sceneInputs struct {
+	selfKnown bool
+	self      geo.Place
+	running   bool
+	english   bool
+	nameSize  float32
+	camera    uint64
+}
+
+// exitMapCanvas makes the map over ground and returns the scene it paints, to which overlays made
+// after it add what its names keep clear of.
 //
 // The page's map is three elements, one over another, each painting a layer (exitMapScene), and
-// takes the pointer. Its motion lives in a.Map between builds: each build only sets where
-// things are headed, and painting eases them there. The compact map, the overview's, is one
-// element that takes no input and shows each build as it is: easing it would have the overview
-// painted again for a card in its corner.
-func exitMapCanvas(c *ui.Context, key string, a *app.App, p theme.Palette, s theme.TypeScale, routes []app.ExitRoute, ground ui.Color, compact bool) *exitMapScene {
+// takes the pointer. Its motion lives in a.Map: as the routes, this device's place, the core or
+// the camera change, the scene sets only where things are headed, and painting eases them there.
+// The compact map, the overview's, is one element that takes no input and shows the scene as it
+// is: easing it would have the overview painted again for a card in its corner.
+//
+// camera, given for the page's map, counts the user's pans and zooms, and moved adds one.
+func exitMapCanvas(a *app.App, p theme.Palette, ts theme.TypeScale, key string, routes *ui.Memo[[]app.ExitRoute], ground s.Color, compact bool, camera *ui.Signal[uint64], moved func()) *exitMapScene {
+	c := ui.Current()
 	sc := &exitMapScene{
-		palette:  p,
-		ground:   ground,
-		youName:  a.Tr("你", "You"),
-		youKnown: a.SelfKnown,
-		compact:  compact,
-		nameSize: s.XS + 1,
-		points:   &a.Map.ArcPoints,
-		dots:     &a.Map.LandDots,
+		palette: p,
+		ground:  ground,
+		youName: a.Tr("你", "You"),
+		compact: compact,
+		points:  &a.Map.ArcPoints,
+		dots:    &a.Map.LandDots,
 	}
-
-	// The window is fitted around this device and every exit whose place is known.
-	places := make([]geo.Point, 0, len(routes)+1)
-	if a.SelfKnown {
-		sc.you = a.SelfPlace.Point()
-		places = append(places, sc.you)
-	}
-	for _, r := range routes {
-		if r.Located() {
-			places = append(places, r.Place.Point())
-		}
-	}
-	content := geo.Bounds(places)
-	window := [4]float32{float32(content.West), float32(content.East), float32(content.South), float32(content.North)}
-	midLon := (content.West + content.East) / 2
-	lit := float32(0)
-	if a.CoreInfo.Status == model.CoreRunning {
-		lit = 1
-	}
-
-	// An arc ends where its node is, the short way round from the window's middle. It is lit
-	// while connections are open through its node, as heavy as its share of the traffic makes
-	// it, and dots move along it while bytes do.
-	en := a.English()
-	arcTo := func(r app.ExitRoute) (lat, lon, width, glow, flow float32) {
-		lat, lon, width = float32(r.Place.Lat), float32(geo.Nearest(r.Place.Lon, midLon)), 1
-		if r.Conns > 0 {
-			width, glow = 1.4+3*float32(r.Share), 1
-		}
-		if r.Flowing {
-			flow = 1
-		}
-		return lat, lon, width, glow, flow
-	}
-	lead := true
-	arc := func(i int, r app.ExitRoute) *exitArc {
-		sc.arcs = append(sc.arcs, exitArc{
-			color:    exitColor(p, i),
-			name:     r.Place.Label(en),
-			phase:    float32(i) * 0.37,
-			lead:     lead,
-			measured: r.Source == app.ExitMeasured,
-		})
-		lead = false
-		return &sc.arcs[len(sc.arcs)-1]
-	}
-
-	// Head everything for where this build puts it. The page's map eases there from wherever it
-	// is, but for the camera following the pointer, which moves at once; the overview's is set
-	// there, on motion of its own that it drops after the build.
-	m, now := &a.Map, c.Now()
+	m := &a.Map
 	if compact {
 		m = &app.ExitMapView{}
-	} else {
-		m.Content = content
 	}
-	head := func(g *app.Glide, to float32, ease bool) {
-		if ease && !compact {
-			g.Go(to, now)
-		} else {
-			g.Set(to)
-		}
-	}
-	for i := range window {
-		head(&m.Window[i], window[i], true)
-	}
-	head(&m.Lit, lit, true)
-	head(&m.Zoom, float32(m.Camera.Scale()), !m.Moved)
-	head(&m.DLon, float32(m.Camera.DLon), !m.Moved)
-	head(&m.DLat, float32(m.Camera.DLat), !m.Moved)
-	m.Moved = false
-	sc.window, sc.zoom, sc.dlon, sc.dlat, sc.lit = m.Window, m.Zoom, m.DLon, m.DLat, m.Lit
-	for i, r := range routes {
-		lat, lon, width, glow, flow := arcTo(r)
-		if !r.Located() {
-			// An exit with no known place still has its arc, dashed to a spot of the map's own.
-			// It does not move: it goes nowhere the map could follow.
-			to := arc(i, r)
-			to.unplaced, to.name = true, a.Tr("位置未知", "Unknown place")
-			if r.Locating {
-				to.name = a.Tr("定位中", "Locating")
-			}
-			to.Width.Set(width)
-			to.Glow.Set(glow)
-			continue
-		}
-		motion := m.Arc(r.Key)
-		head(&motion.Lat, lat, true)
-		head(&motion.Lon, lon, true)
-		head(&motion.Width, width, true)
-		head(&motion.Glow, glow, true)
-		head(&motion.Flow, flow, true)
-		arc(i, r).ExitArcMotion = *motion
-	}
-	if compact {
-		ui.Box(c.Key(key)).Fill().Draw(sc.paint)
-		return sc
-	}
-	m.Sweep()
 
-	land := ui.Box(c.Key(key)).Fill().Bind(&m.Canvas).Label(a.Tr("出口地图", "Exit map")).Draw(sc.paintLand)
-	exitMapInput(c, land, m)
-	layer := func(name string, paint func(*ui.Painter, ui.Rect)) {
-		ui.Box(c.Key(key + name)).Absolute().Left(0).Top(0).Right(0).Bottom(0).IgnoreInput(true).Draw(paint)
+	inputs := ui.NewMemo(func() sceneInputs {
+		a.Track()
+		in := sceneInputs{
+			selfKnown: a.SelfKnown,
+			self:      a.SelfPlace,
+			running:   a.CoreInfo.Status == model.CoreRunning,
+			english:   a.English(),
+			nameSize:  ts.XS() + 1,
+		}
+		if camera != nil {
+			in.camera = camera.Get()
+		}
+		return in
+	})
+
+	// build settles the scene for the routes and what else it shows: where everything is headed.
+	// It reports whether the land's window, camera or light are headed elsewhere than before.
+	build := func(routes []app.ExitRoute, in sceneInputs) (landMoved bool) {
+		landWas := [...]float32{m.Window[0].To, m.Window[1].To, m.Window[2].To, m.Window[3].To, m.Zoom.To, m.DLon.To, m.DLat.To, m.Lit.To}
+		sc.youKnown = in.selfKnown
+		sc.nameSize = in.nameSize
+		sc.arcs = sc.arcs[:0]
+
+		// The window is fitted around this device and every exit whose place is known.
+		places := make([]geo.Point, 0, len(routes)+1)
+		if in.selfKnown {
+			sc.you = in.self.Point()
+			places = append(places, sc.you)
+		}
+		for _, r := range routes {
+			if r.Located() {
+				places = append(places, r.Place.Point())
+			}
+		}
+		content := geo.Bounds(places)
+		window := [4]float32{float32(content.West), float32(content.East), float32(content.South), float32(content.North)}
+		midLon := (content.West + content.East) / 2
+		lit := float32(0)
+		if in.running {
+			lit = 1
+		}
+
+		// An arc ends where its node is, the short way round from the window's middle. It is lit
+		// while connections are open through its node, as heavy as its share of the traffic makes
+		// it, and dots move along it while bytes do.
+		en := in.english
+		arcTo := func(r app.ExitRoute) (lat, lon, width, glow, flow float32) {
+			lat, lon, width = float32(r.Place.Lat), float32(geo.Nearest(r.Place.Lon, midLon)), 1
+			if r.Conns > 0 {
+				width, glow = 1.4+3*float32(r.Share), 1
+			}
+			if r.Flowing {
+				flow = 1
+			}
+			return lat, lon, width, glow, flow
+		}
+		lead := true
+		arc := func(i int, r app.ExitRoute) *exitArc {
+			sc.arcs = append(sc.arcs, exitArc{
+				color:    exitColor(p, i),
+				name:     r.Place.Label(en),
+				phase:    float32(i) * 0.37,
+				lead:     lead,
+				measured: r.Source == app.ExitMeasured,
+			})
+			lead = false
+			return &sc.arcs[len(sc.arcs)-1]
+		}
+
+		// Head everything for where this puts it. The page's map eases there from wherever it
+		// is, but for the camera following the pointer, which moves at once; the overview's is
+		// set there, on motion of its own that it drops after.
+		now := c.Now()
+		if compact {
+			*m = app.ExitMapView{}
+		} else {
+			m.Content = content
+		}
+		head := func(g *app.Glide, to float32, ease bool) {
+			if ease && !compact {
+				g.Go(to, now)
+			} else {
+				g.Set(to)
+			}
+		}
+		for i := range window {
+			head(&m.Window[i], window[i], true)
+		}
+		head(&m.Lit, lit, true)
+		head(&m.Zoom, float32(m.Camera.Scale()), !m.Moved)
+		head(&m.DLon, float32(m.Camera.DLon), !m.Moved)
+		head(&m.DLat, float32(m.Camera.DLat), !m.Moved)
+		m.Moved = false
+		sc.window, sc.zoom, sc.dlon, sc.dlat, sc.lit = m.Window, m.Zoom, m.DLon, m.DLat, m.Lit
+		for i, r := range routes {
+			lat, lon, width, glow, flow := arcTo(r)
+			if !r.Located() {
+				// An exit with no known place still has its arc, dashed to a spot of the map's own.
+				// It does not move: it goes nowhere the map could follow.
+				to := arc(i, r)
+				to.unplaced, to.name = true, a.Tr("位置未知", "Unknown place")
+				if r.Locating {
+					to.name = a.Tr("定位中", "Locating")
+				}
+				to.Width.Set(width)
+				to.Glow.Set(glow)
+				continue
+			}
+			motion := m.Arc(r.Key)
+			head(&motion.Lat, lat, true)
+			head(&motion.Lon, lon, true)
+			head(&motion.Width, width, true)
+			head(&motion.Glow, glow, true)
+			head(&motion.Flow, flow, true)
+			arc(i, r).ExitArcMotion = *motion
+		}
+		if !compact {
+			m.Sweep()
+		}
+		landIs := [...]float32{m.Window[0].To, m.Window[1].To, m.Window[2].To, m.Window[3].To, m.Zoom.To, m.DLon.To, m.DLat.To, m.Lit.To}
+		return compact || landIs != landWas
 	}
-	layer("-arcs", sc.paintArcs)
-	layer("-marks", sc.paintMarks)
+
+	fill := s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	var layers []ui.Element
+	if compact {
+		layers = append(layers, ui.Box().Key(key).Style(fill).Draw(sc.paint))
+	} else {
+		land := ui.Box().Key(key).Style(fill).Ref(&m.Canvas).Label(a.Tr("出口地图", "Exit map")).Draw(sc.paintLand)
+		exitMapInput(land, m, camera, moved)
+		layer := func(name string, paint func(*ui.Painter, ui.Rect)) ui.Element {
+			return ui.Box().Key(key+name).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0)).IgnoreInput(true).Draw(paint)
+		}
+		layers = append(layers, land, layer("-arcs", sc.paintArcs), layer("-marks", sc.paintMarks))
+	}
+
+	// Draw follows no signal: the scene is settled again as what it shows changes, and the layers
+	// it changes painted. The land, thousands of dots, is painted again only as it moves.
+	ui.Effect(func() {
+		rs, in := routes.Get(), inputs.Get()
+		landMoved := ui.Untrack(func() bool { return build(rs, in) })
+		for i, l := range layers {
+			if i > 0 || landMoved {
+				l.Repaint()
+			}
+		}
+	})
 	return sc
 }
 
 // exitMapInput pans the map as the pointer drags it or two fingers scroll over it, zooms it
 // about the pointer as they pinch or a wheel turns, and resets it on a double click.
-func exitMapInput(c *ui.Context, e ui.Element, m *app.ExitMapView) {
-	e.Cursor(ui.CursorGrab)
-	if m.Dragging {
-		e.Cursor(ui.CursorGrabbing)
-	}
-	e.HandleInput(func(ev ui.InputEvent) bool {
-		box := m.Canvas.Bounds(c)
-		if box.W <= 0 || box.H <= 0 {
-			return false
+func exitMapInput(e ui.Element, m *app.ExitMapView, camera *ui.Signal[uint64], moved func()) {
+	e.Style(s.Cursor(func() s.CursorShape {
+		camera.Get()
+		if m.Dragging {
+			return s.CursorGrabbing
 		}
-		frame := exitMapFrame(m.Content, box.W, box.H)
+		return s.CursorGrab
+	}))
+	frame := func() (ui.Rect, bool) {
+		box := e.Bounds()
+		return box, box.W > 0 && box.H > 0
+	}
+	e.OnPointer(func(ev ui.PointerEvent) {
+		box, ok := frame()
+		if !ok {
+			return
+		}
 		switch ev.Kind {
-		case ui.InputPointerDown:
+		case ui.PointerPress:
 			if ev.Button != 0 {
-				return false
+				return
 			}
 			if ev.Clicks >= 2 {
 				m.Camera, m.Pressed, m.Dragging = geo.Camera{}, false, false
-				return true
+				moved()
+				return
 			}
 			m.Pressed, m.Dragging, m.PressX, m.PressY = true, false, ev.X, ev.Y
-		case ui.InputPointerMove:
+		case ui.PointerMove:
 			if !m.Pressed {
-				return false
+				return
 			}
 			dx, dy := ev.X-m.PressX, ev.Y-m.PressY
 			if !m.Dragging && dx*dx+dy*dy < 9 {
-				return true // not yet a drag
+				return // not yet a drag
 			}
 			m.Dragging = true
-			m.Camera.Pan(frame, float64(dx/box.W), float64(dy/box.H))
+			m.Camera.Pan(exitMapFrame(m.Content, box.W, box.H), float64(dx/box.W), float64(dy/box.H))
 			m.PressX, m.PressY, m.Moved = ev.X, ev.Y, true
-		case ui.InputPointerUp:
+			moved()
+		case ui.PointerRelease, ui.PointerCancel:
 			if !m.Pressed {
-				return false
+				return
 			}
 			m.Pressed, m.Dragging = false, false
-		case ui.InputScroll:
-			if ev.Precise && ev.Mods&ui.Ctrl == 0 {
-				m.Camera.Pan(frame, float64(-ev.DX/box.W), float64(-ev.DY/box.H))
-			} else {
-				m.Camera.ZoomAt(frame, float64(ev.X/box.W), float64(ev.Y/box.H), math.Exp(float64(-ev.DY)*0.0035))
-			}
-			m.Moved = true
-		case ui.InputZoom:
-			m.Camera.ZoomAt(frame, float64(ev.X/box.W), float64(ev.Y/box.H), float64(ev.Scale))
-			m.Moved = true
-		default:
+			moved()
+		}
+	})
+	e.OnScroll(func(ev ui.ScrollEvent) bool {
+		box, ok := frame()
+		if !ok {
 			return false
 		}
+		f := exitMapFrame(m.Content, box.W, box.H)
+		if ev.Precise && ev.Mods&ui.Ctrl == 0 {
+			m.Camera.Pan(f, float64(-ev.DX/box.W), float64(-ev.DY/box.H))
+		} else {
+			m.Camera.ZoomAt(f, float64(ev.X/box.W), float64(ev.Y/box.H), math.Exp(float64(-ev.DY)*0.0035))
+		}
+		m.Moved = true
+		moved()
 		return true
+	})
+	e.OnPinch(func(ev ui.Pinch) {
+		box, ok := frame()
+		if !ok {
+			return
+		}
+		m.Camera.ZoomAt(exitMapFrame(m.Content, box.W, box.H), float64(ev.X/box.W), float64(ev.Y/box.H), float64(ev.Scale))
+		m.Moved = true
+		moved()
 	})
 }
 
 // exitMapOverlays lays the map's notes over it; the pointer passes through them to the map.
-func exitMapOverlays(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, routes []app.ExitRoute, sc *exitMapScene) {
-	unplaced := 0
-	for _, r := range routes {
-		if !r.Located() && !r.Locating {
-			unplaced++
+func exitMapOverlays(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Memo[[]app.ExitRoute], sc *exitMapScene) {
+	unplaced := func() int {
+		n := 0
+		for _, r := range routes.Get() {
+			if !r.Located() && !r.Locating {
+				n++
+			}
 		}
+		return n
 	}
-	if unplaced > 0 {
-		note := components.StatusChip(c, s,
-			fmt.Sprintf(a.Tr("%d 个出口位置未知：未能实测，节点名也看不出", "%d exits not placed: not measured, and their names do not tell"), unplaced),
-			p.WarningSurface, p.WarningSurfaceForeground, p.Warning).
-			Absolute().Left(12).Top(12).IgnoreInput(true)
-		sc.avoid = append(sc.avoid, note.LayoutBounds())
-	}
-	foot := ui.Column(c).Gap(4).Absolute().Left(14).Bottom(10).IgnoreInput(true).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			legend := func(mark ui.Element, label string) {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					mark.Size(8, 8).Radius(theme.RadiusFull).Shrink(0)
-					ui.Text(c, label).FontSize(s.XS).TextColor(p.ForegroundSubtle).SingleLine()
+	var note ui.Element
+	ui.Show(func() bool { return unplaced() > 0 }, func() {
+		note = components.LiveStatusChip(ts, func() components.ChipLook {
+			return components.ChipLook{
+				Label: fmt.Sprintf(a.Tr("%d 个出口位置未知：未能实测，节点名也看不出", "%d exits not placed: not measured, and their names do not tell"), unplaced()),
+				Bg:    p.WarningSurface, Fg: p.WarningSurfaceForeground, Dot: p.Warning,
+			}
+		}).Style(s.Position(s.Absolute), s.Left(12), s.Top(12)).IgnoreInput(true)
+	})
+	foot := ui.Column().Style(s.Gap(4), s.Position(s.Absolute), s.Left(14), s.Bottom(10)).IgnoreInput(true).Children(func() {
+		ui.Row().Style(s.Gap(10)).Children(func() {
+			legend := func(mark s.Attr, label string) {
+				ui.Row().Style(s.Gap(5)).Children(func() {
+					ui.Box().Style(mark, s.Width(8), s.Height(8), s.Radius(theme.RadiusFull), s.NoShrink(true))
+					ui.Text(label).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 				})
 			}
-			legend(ui.Box(c).Background(p.Foreground), a.Tr("实测位置", "Measured"))
-			legend(ui.Box(c).Border(1.5, p.Foreground), a.Tr("按节点名推断", "By node name"))
+			legend(s.Background(p.Foreground), a.Tr("实测位置", "Measured"))
+			legend(s.Of(s.BorderWidth(1.5), s.BorderColor(p.Foreground)), a.Tr("按节点名推断", "By node name"))
 		})
-		ui.Text(c, a.Tr("拖动平移 · 滚轮或捏合缩放 · 双击复位", "Drag to pan · scroll or pinch to zoom · double-click to reset")).
-			FontSize(s.XS).TextColor(p.ForegroundSubtlest).SingleLine()
+		ui.Text(a.Tr("拖动平移 · 滚轮或捏合缩放 · 双击复位", "Drag to pan · scroll or pinch to zoom · double-click to reset")).
+			Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtlest), s.SingleLine(true))
 	})
-	sc.avoid = append(sc.avoid, foot.LayoutBounds())
+	sc.avoid = func() []ui.Rect { return []ui.Rect{note.LayoutBounds(), foot.LayoutBounds()} }
+}
+
+// exitListShown is what the card beside the map lists.
+type exitListShown uint8
+
+const (
+	exitListRoutes exitListShown = iota
+	exitListStopped
+	exitListNone
+)
+
+// exitRow is an exit as the list shows it.
+type exitRow struct {
+	index   int
+	route   app.ExitRoute
+	delay   int
+	testing bool
+}
+
+// selfShown is where the list says this device is.
+type selfShown struct {
+	place           geo.Place
+	known, locating bool
 }
 
 // exitMapList renders the card beside the map: each exit with its place, groups, latency and
 // rate, and under them where this device is.
-func exitMapList(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, routes []app.ExitRoute) {
-	components.Card(c, p, func() {
-		components.SectionHeader(c, p, s, a.Tr("出口节点", "Exits"), func() {
-			if len(routes) > 0 {
-				components.TagChip(c, p, s, fmt.Sprintf("%d", len(routes)))
+func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Memo[[]app.ExitRoute]) {
+	components.Card(p, func() {
+		components.SectionHeader(p, ts, a.Tr("出口节点", "Exits"), func() {
+			ui.Show(func() bool { return len(routes.Get()) > 0 }, func() {
+				components.TagChip(p, ts, func() string { return fmt.Sprintf("%d", len(routes.Get())) })
+			})
+		})
+
+		ui.DynamicOn(func() exitListShown {
+			a.Track()
+			switch {
+			case a.CoreInfo.Status != model.CoreRunning:
+				return exitListStopped
+			case len(routes.Get()) == 0:
+				return exitListNone
+			}
+			return exitListRoutes
+		}, func(shown exitListShown) {
+			switch shown {
+			case exitListStopped:
+				coreStoppedState(a, p, ts, icons.Map, a.Tr("启动核心后显示流量去往的出口", "Start the core to see where traffic leaves"))
+			case exitListNone:
+				ui.DynamicOn(live(a, func() bool { return a.SettingsData.ProxyMode == model.ModeDirect }), func(direct bool) {
+					sub := a.Tr("当前没有策略组指向代理节点", "No proxy group points at a proxy node now")
+					if direct {
+						sub = a.Tr("直连模式下流量不经过代理出口", "In direct mode traffic leaves without a proxy")
+					}
+					components.EmptyState(p, ts, icons.Map, a.Tr("暂无代理出口", "No proxy exits"), sub, nil)
+				})
+			default:
+				rows := live(a, func() []exitRow {
+					rs := routes.Get()
+					out := make([]exitRow, len(rs))
+					for i, r := range rs {
+						node, ok := a.Nodes[r.Node]
+						if !ok {
+							node.Delay = -1
+						}
+						out[i] = exitRow{i, r, node.Delay, node.Testing}
+					}
+					return out
+				})
+				ui.ScrollView().Key("exit-list").Style(s.Grow(1), s.MinHeight(0), s.Gap(6)).Children(func() {
+					ui.For(rows, func(r exitRow) string { return r.route.Key }, func(r exitRow) {
+						exitMapRow(a, p, ts, r)
+					})
+				})
 			}
 		})
 
-		switch {
-		case a.CoreInfo.Status != model.CoreRunning:
-			startLbl := a.Tr("立即启动核心", "Start Core")
-			if a.CoreRestarting {
-				startLbl = a.Tr("重启中...", "Restarting...")
-			} else if a.CoreStarting || a.CoreInfo.Status == model.CoreStarting {
-				startLbl = a.Tr("启动中...", "Starting...")
-			}
-			components.EmptyState(c, p, s, icons.Map,
-				a.CoreDisplayName()+a.Tr(" 核心未运行", " core is not running"),
-				a.Tr("启动核心后显示流量去往的出口", "Start the core to see where traffic leaves"),
-				func() {
-					if components.PrimaryActionButton(c, p, s, icons.Play, startLbl).Disabled(a.IsCoreBusy()).Clicked() {
-						go a.StartCore()
-					}
-				},
-			)
-		case len(routes) == 0:
-			sub := a.Tr("当前没有策略组指向代理节点", "No proxy group points at a proxy node now")
-			if a.SettingsData.ProxyMode == model.ModeDirect {
-				sub = a.Tr("直连模式下流量不经过代理出口", "In direct mode traffic leaves without a proxy")
-			}
-			components.EmptyState(c, p, s, icons.Map, a.Tr("暂无代理出口", "No proxy exits"), sub, nil)
-		default:
-			ui.Scroll(c.Key("exit-list")).Grow(1).MinHeight(0).Gap(6).Children(func() {
-				for i, r := range routes {
-					exitMapRow(c, a, p, s, i, r)
-				}
-			})
-		}
-
-		if a.ASNMissing && slices.ContainsFunc(routes, func(r app.ExitRoute) bool { return r.IP != "" }) {
-			exitMapASNNotice(c, a, p, s)
-		}
-		ui.Box(c).Height(1).FillWidth().Shrink(0).Background(p.Border)
-		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
-			where := a.Tr("未知", "Unknown")
-			switch {
-			case a.SelfKnown:
-				where = a.SelfPlace.Label(a.English())
-			case a.SelfLocating:
-				where = a.Tr("正在定位...", "Locating...")
-			}
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, a.Tr("本机位置", "This device")).FontSize(s.XS).TextColor(p.ForegroundSubtle).SingleLine()
-				ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
-					flagBadge(c, p, s, a.SelfPlace, a.SelfKnown, s.SM+2)
-					ui.Text(c, where).FontSize(s.SM).FontWeight(500).TextColor(p.Foreground).SingleLine()
+		ui.Show(func() bool {
+			a.Track()
+			return a.ASNMissing && slices.ContainsFunc(routes.Get(), func(r app.ExitRoute) bool { return r.IP != "" })
+		}, func() {
+			exitMapASNNotice(a, p, ts)
+		})
+		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.NoShrink(true), s.Background(p.Border))
+		ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(a.Tr("本机位置", "This device")).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+				ui.Row().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
+					ui.DynamicOn(live(a, func() selfShown { return selfShown{a.SelfPlace, a.SelfKnown, a.SelfLocating} }), func(self selfShown) {
+						where := a.Tr("未知", "Unknown")
+						switch {
+						case self.known:
+							where = self.place.Label(a.English())
+						case self.locating:
+							where = a.Tr("正在定位...", "Locating...")
+						}
+						flagBadge(p, self.place, self.known, theme.Plus(ts.SM, 2))
+						ui.Text(where).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
+					})
 				})
 			})
-			if components.IconActionButton(c.Key("map-locate"), p, icons.Refresh, a.Tr("重新定位", "Locate again")).Disabled(a.Locating()).Clicked() {
-				a.LocateSelf(true)
-			}
+			components.IconActionButton(p, icons.Refresh, a.Tr("重新定位", "Locate again")).Key("map-locate").
+				Disabled(live(a, a.Locating)).
+				OnClick(a.Act(func() { a.LocateSelf(true) }))
 		})
-	}).Width(292).Shrink(0).MinHeight(0).Padding(12, 14).Gap(8)
+	}).Style(s.Width(292), s.NoShrink(true), s.MinHeight(0), s.Padding(12, 14), s.Gap(8))
 }
 
-func exitMapRow(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, i int, r app.ExitRoute) {
+func exitMapRow(a *app.App, p theme.Palette, ts theme.TypeScale, row exitRow) {
+	r := row.route
 	where := a.Tr("位置未知", "Unknown location")
 	if r.Located() {
 		where = r.Place.Label(a.English())
@@ -362,102 +509,99 @@ func exitMapRow(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, i
 	if len(r.Groups) > 0 {
 		where += " · " + strings.Join(r.Groups, a.Tr("、", ", "))
 	}
-
-	row := ui.ButtonBase(c.Key("exit-"+r.Key)).
-		Row().
-		Padding(8, 10).
-		Gap(10).
-		Radius(theme.RadiusLG).
-		Background(p.Surface).
-		Border(1, p.Border).
-		AlignItems(ui.Center).
-		Label(r.Node + " · " + where).
-		Tooltip(exitTooltip(a, r)).
-		Cursor(ui.CursorPointer)
-	if row.Hovered() {
-		row.Background(p.SurfaceHover).BorderColor(p.BorderHover)
-	}
 	group := ""
 	if len(r.Groups) > 0 {
 		group = r.Groups[0]
 	}
-	row.OnClick(func() {
+
+	ui.ButtonBase().Key("exit-"+r.Key).Style(
+		s.Padding(8, 10),
+		s.Gap(10),
+		s.Justify(s.Start),
+		s.Radius(theme.RadiusLG),
+		s.Background(p.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(p.Border),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+	).Label(r.Node + " · " + where).Tooltip(exitTooltip(a, r)).OnClick(a.Act(func() {
 		if group == "" {
-			a.Page = app.PageProxies
+			a.SetActivePage(app.PageProxies)
 			return
 		}
 		a.OpenGroup(group)
-	})
-	row.Children(func() {
-		swatch := ui.Box(c).Size(8, 8).Shrink(0).Radius(theme.RadiusFull).Background(exitColor(p, i))
+	})).Children(func() {
+		swatch := s.Of(s.Width(8), s.Height(8), s.NoShrink(true), s.Radius(theme.RadiusFull), s.Background(exitColor(p, row.index)))
 		if r.Conns == 0 {
-			swatch.Opacity(0.4)
+			swatch = s.Of(swatch, s.Opacity(0.4))
 		}
+		ui.Box().Style(swatch)
 
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
-				flagBadge(c, p, s, r.Place, r.Located(), s.SM+2)
-				ui.Text(c, geo.TrimFlag(r.Node)).FontSize(s.SM).FontWeight(500).TextColor(p.Foreground).SingleLine().Shrink(1).MinWidth(0)
-				exitSourceChip(c, a, p, s, r)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
+				flagBadge(p, r.Place, r.Located(), theme.Plus(ts.SM, 2))
+				ui.Text(geo.TrimFlag(r.Node)).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				exitSourceChip(a, p, ts, r)
 			})
-			ui.Text(c, where).FontSize(s.XS).TextColor(p.ForegroundSubtle).SingleLine()
+			ui.Text(where).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 			if r.Mismatch() {
-				ui.Text(c, fmt.Sprintf(a.Tr("节点名写的是%s，实测在%s", "Named for %s, measured in %s"),
+				ui.Text(fmt.Sprintf(a.Tr("节点名写的是%s，实测在%s", "Named for %s, measured in %s"),
 					countryName(a, r.Named), countryName(a, r.Place))).
-					FontSize(s.XS).TextColor(p.Warning).SingleLine()
+					Style(s.FontSize(ts.XS), s.TextColor(p.Warning), s.SingleLine(true))
 			}
 		})
 
-		node, ok := a.Nodes[r.Node]
-		if !ok {
-			node.Delay = -1
-		}
-		delayFg := components.LatencyTextColor(p, node.Delay, node.Testing)
 		rate := a.Tr("空闲", "Idle")
 		if r.Conns > 0 {
 			rate = components.FormatRate(r.Rate)
 		}
-		ui.Column(c).Shrink(0).Gap(2).AlignItems(ui.End).Children(func() {
-			ui.Text(c, components.FormatLatency(node.Delay, node.Testing, a.Tr("超时", "Timeout"))).
-				FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(delayFg).SingleLine()
-			ui.Text(c, rate).
-				FontSize(s.XS).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtlest).SingleLine()
+		mono := s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.SingleLine(true))
+		ui.Column().Style(s.NoShrink(true), s.Gap(2), s.Align(s.End)).Children(func() {
+			ui.Text(components.FormatLatency(row.delay, row.testing, a.Tr("超时", "Timeout"))).
+				Style(mono, s.TextColor(components.LatencyTextColor(p, row.delay, row.testing)))
+			ui.Text(rate).Style(mono, s.TextColor(p.ForegroundSubtlest))
 		})
 	})
 }
 
 // exitMapASNNotice offers the ASN database that names the network an exit's address belongs to.
 // Livery downloads no geodata unasked, so it is fetched only when the button is pressed.
-func exitMapASNNotice(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Padding(8, 10).
-		Radius(theme.RadiusLG).Background(p.Surface).Border(1, p.Border).
-		Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, a.Tr("显示出口所属网络", "Show the exits' networks")).FontSize(s.XS).FontWeight(500).TextColor(p.Foreground).SingleLine()
-				ui.Text(c, a.Tr("需要 ASN 数据库，约 9 MB", "Needs the ASN database, about 9 MB")).FontSize(s.XS).TextColor(p.ForegroundSubtle).SingleLine()
-			})
-			label := a.Tr("下载", "Download")
-			if a.DownloadingASN {
-				label = a.Tr("下载中...", "Downloading...")
-			}
-			if components.ActionButton(c.Key("map-asn-download"), p, s, icons.Download, label).Shrink(0).Disabled(a.DownloadingASN).Clicked() {
-				a.DownloadASNDatabase()
-			}
+func exitMapASNNotice(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ui.Row().Style(
+		s.NoShrink(true),
+		s.Gap(8),
+		s.Padding(8, 10),
+		s.Radius(theme.RadiusLG),
+		s.Background(p.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(p.Border),
+	).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(a.Tr("显示出口所属网络", "Show the exits' networks")).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
+			ui.Text(a.Tr("需要 ASN 数据库，约 9 MB", "Needs the ASN database, about 9 MB")).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 		})
+		components.ActionButton(p, ts, icons.Download, live(a, func() string {
+			if a.DownloadingASN {
+				return a.Tr("下载中...", "Downloading...")
+			}
+			return a.Tr("下载", "Download")
+		})).Key("map-asn-download").Style(s.NoShrink(true)).
+			Disabled(live(a, func() bool { return a.DownloadingASN })).
+			OnClick(a.Act(a.DownloadASNDatabase))
+	})
 }
 
-// flagBadge is the round flag of the country place is in, d DIPs across, with a hairline that keeps
-// a white flag apart from what it sits on; a dashed ring while the place is not known, and the
-// country's code on a plain disc for one without a flag.
-func flagBadge(c *ui.Context, p theme.Palette, s theme.TypeScale, place geo.Place, known bool, d float32) ui.Element {
+// flagBadge is the round flag of the country place is in, as many DIPs across as size returns,
+// with a hairline that keeps a white flag apart from what it sits on; a dashed ring while the
+// place is not known, and the country's code on a plain disc for one without a flag.
+func flagBadge(p theme.Palette, place geo.Place, known bool, size func() float32) ui.Element {
 	var flag *ui.SVG
 	if known {
 		flag = icons.Flag(place.Country)
 	}
-	// The drawing keeps the colors it needs, not the palette: rows are built often.
 	country := place.Country
 	unknown, disc, code, hairline := p.ForegroundSubtlest, p.Tag, p.ForegroundSubtle, p.Foreground.Alpha(0.12)
-	return ui.Box(c).Size(d, d).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
+	return ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true)).Draw(func(pt *ui.Painter, r ui.Rect) {
 		rad := r.W / 2
 		switch {
 		case !known:
@@ -467,17 +611,16 @@ func flagBadge(c *ui.Context, p theme.Palette, s theme.TypeScale, place geo.Plac
 			pt.Image(flag, r, ui.Contain)
 		default:
 			pt.Fill(r, disc, rad)
-			letters := ui.Span{Text: country, Size: d * 0.42, Weight: 700, Color: code}
-			w, h := pt.MeasureText(0, letters)
-			pt.RichText(r.X+(r.W-w)/2, r.Y+(r.H-h)/2, 0, letters)
+			l := pt.ShapeText(country, s.Of(s.FontSize(r.W*0.42), s.FontWeight(s.Bold)), 0)
+			pt.Text(l, r.X+(r.W-l.Width)/2, r.Y+(r.H-l.Height)/2, code)
 		}
-		pt.Stroke(r, hairline, rad, 0.75)
+		pt.Border(r, hairline, 0.75, rad)
 	})
 }
 
 // exitSourceChip says how the row's exit was placed: measured through its node, inferred from
 // its name, being located, or not at all.
-func exitSourceChip(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale, r app.ExitRoute) {
+func exitSourceChip(a *app.App, p theme.Palette, ts theme.TypeScale, r app.ExitRoute) {
 	label, bg, fg := a.Tr("未知", "Unknown"), p.Tag, p.ForegroundSubtle
 	switch {
 	case r.Locating:
@@ -489,8 +632,8 @@ func exitSourceChip(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScal
 	case r.Source == app.ExitByName:
 		label = a.Tr("按名称", "By name")
 	}
-	ui.Box(c).Shrink(0).Background(bg).Radius(theme.RadiusSM).Padding(1, 5).Children(func() {
-		ui.Text(c, label).FontSize(s.XS - 1).FontWeight(500).TextColor(fg).SingleLine()
+	ui.Box().Style(s.NoShrink(true), s.Background(bg), s.Radius(theme.RadiusSM), s.Padding(1, 5)).Children(func() {
+		ui.Text(label).Style(s.FontSize(theme.Plus(ts.XS, -1)), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true))
 	})
 }
 
@@ -526,8 +669,8 @@ func countryName(a *app.App, place geo.Place) string {
 
 // exitColor is the color of the i-th exit's arc and swatch: the chart colors first, then others
 // the palette already uses, round again past the last.
-func exitColor(p theme.Palette, i int) ui.Color {
-	series := [...]ui.Color{
+func exitColor(p theme.Palette, i int) s.Color {
+	series := [...]s.Color{
 		p.ChartDown,
 		p.ChartUp,
 		p.IconPurple,
@@ -539,38 +682,38 @@ func exitColor(p theme.Palette, i int) ui.Color {
 }
 
 // overviewExitMapCard renders the overview's small exit map, which opens the map page.
-func overviewExitMapCard(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	components.Card(c, p, func() {
-		components.SectionHeader(c, p, s, a.Tr("出口地图", "Exit Map"), func() {
-			if components.ActionButton(c.Key("ov-map-open"), p, s, icons.Map, a.Tr("查看地图", "Open Map")).Clicked() {
-				a.Page = app.PageMap
-			}
+func overviewExitMapCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	routes := exitRoutesMemo(a)
+	components.Card(p, func() {
+		components.SectionHeader(p, ts, a.Tr("出口地图", "Exit Map"), func() {
+			components.ActionButton(p, ts, icons.Map, a.Tr("查看地图", "Open Map")).Key("ov-map-open").OnClick(a.Act(func() {
+				a.SetActivePage(app.PageMap)
+			}))
 		})
 
-		routes := a.ExitRoutes()
-		note := a.CoreDisplayName() + a.Tr(" 核心未运行", " core is not running")
-		if a.CoreInfo.Status == model.CoreRunning {
-			note = fmt.Sprintf(a.Tr("%d 个出口", "%d exits"), len(routes))
-		}
-		panel := ui.ButtonBase(c.Key("ov-map")).
-			Grow(1).
-			MinHeight(0).
-			FillWidth().
-			Radius(theme.RadiusLG).
-			Background(p.Surface).
-			Border(1, p.Border).
-			Clip().
-			Label(a.Tr("打开出口地图", "Open the exit map")).
-			Cursor(ui.CursorPointer)
-		if panel.Hovered() {
-			panel.BorderColor(p.BorderHover)
-		}
-		panel.OnClick(func() { a.Page = app.PageMap })
-		panel.Children(func() {
-			sc := exitMapCanvas(c, "ov-map-canvas", a, p, s, routes, p.Surface.Over(p.Card), true)
-			caption := ui.Text(c, note).FontSize(s.XS).TextColor(p.ForegroundSubtle).SingleLine().
-				Absolute().Left(10).Bottom(8)
-			sc.avoid = append(sc.avoid, caption.LayoutBounds())
+		ui.ButtonBase().Key("ov-map").Style(
+			s.Grow(1),
+			s.MinHeight(0),
+			s.Width(s.Fill),
+			s.Radius(theme.RadiusLG),
+			s.Background(p.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(p.Border),
+			s.Overflow(s.Clip),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.BorderColor(p.BorderHover)),
+		).Label(a.Tr("打开出口地图", "Open the exit map")).OnClick(a.Act(func() {
+			a.SetActivePage(app.PageMap)
+		})).Children(func() {
+			sc := exitMapCanvas(a, p, ts, "ov-map-canvas", routes, p.Surface.Over(p.Card), true, nil, nil)
+			caption := ui.Text(func() string {
+				a.Track()
+				if a.CoreInfo.Status != model.CoreRunning {
+					return a.CoreDisplayName() + a.Tr(" 核心未运行", " core is not running")
+				}
+				return fmt.Sprintf(a.Tr("%d 个出口", "%d exits"), len(routes.Get()))
+			}).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true), s.Position(s.Absolute), s.Left(10), s.Bottom(8))
+			sc.avoid = func() []ui.Rect { return []ui.Rect{caption.LayoutBounds()} }
 		})
-	}).Fill().MinHeight(0).Padding(12, 14).Gap(8)
+	}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(12, 14), s.Gap(8))
 }

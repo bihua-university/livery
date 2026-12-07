@@ -14,7 +14,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
@@ -91,7 +90,7 @@ func main() {
 		mygo.App.SetLocale("zh-Hans")
 	}
 
-	mygo.Use(native.Plugin)
+	mygo.Use(updater.Plugin)
 	controller.SetAppUpdateHooks(app.AppUpdateHooks{
 		State: func() app.AppUpdateState {
 			return app.AppUpdateState{
@@ -123,9 +122,9 @@ func main() {
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
 
-	renderView := func(c *ui.Context) {
-		appui.View(c, controller)
-	}
+	content := ui.View(func() {
+		appui.View(controller)
+	})
 
 	var mainWin *mygo.Window
 	var quitting atomic.Bool
@@ -145,10 +144,14 @@ func main() {
 				HideWindowButtons: runtime.GOOS != "darwin",
 				StateKey:          "main",
 				Hidden:            false,
-				Content:           ui.View(renderView),
+				Content:           content,
 			})
 			mainWin = w
 			controller.SetWindow(w)
+			// The workspace drops its inset corners while the window is maximized.
+			controller.SetMaximized(w.IsMaximized())
+			w.OnMaximize(func() { controller.SetMaximized(true) })
+			w.OnUnmaximize(func() { controller.SetMaximized(false) })
 			// Allowing the window to close (instead of PreventDefault + Hide) lets MyGo detach
 			// the UI renderer and release the shared D3D11 device + atlases while running in tray.
 			// Window bounds are preserved automatically via StateKey: "main".
@@ -169,7 +172,7 @@ func main() {
 	})
 	mygo.App.OnOpenURL(func(raw string) {
 		showWindow()
-		mainWin.Update(func() { controller.ImportClashLink(raw) })
+		controller.UpdateUI(func() { controller.ImportClashLink(raw) })
 	})
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		if !hasVisibleWindows {
@@ -360,32 +363,32 @@ func buildTrayMenu(controller *app.App, showWindow func()) *mygo.Menu {
 			Label:   label("Mihomo 核心", "Mihomo Core"),
 			Type:    mygo.MenuItemRadio,
 			Checked: model.NormalizeCoreType(s.CoreType) == model.CoreMihomo,
-			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SwitchCoreType(model.CoreMihomo) },
+			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SwitchCoreType(model.CoreMihomo); controller.Refresh() },
 		},
 		{
 			Label:   label("sing-box 核心", "sing-box Core"),
 			Type:    mygo.MenuItemRadio,
 			Checked: model.NormalizeCoreType(s.CoreType) == model.CoreSingBox,
-			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SwitchCoreType(model.CoreSingBox) },
+			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SwitchCoreType(model.CoreSingBox); controller.Refresh() },
 		},
 		mygo.Separator(),
 		{
 			Label:   label("规则模式", "Rule Mode"),
 			Type:    mygo.MenuItemRadio,
 			Checked: s.ProxyMode == model.ModeRule,
-			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SetProxyMode(model.ModeRule) },
+			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SetProxyMode(model.ModeRule); controller.Refresh() },
 		},
 		{
 			Label:   label("全局模式", "Global Mode"),
 			Type:    mygo.MenuItemRadio,
 			Checked: s.ProxyMode == model.ModeGlobal,
-			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SetProxyMode(model.ModeGlobal) },
+			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SetProxyMode(model.ModeGlobal); controller.Refresh() },
 		},
 		{
 			Label:   label("直连模式", "Direct Mode"),
 			Type:    mygo.MenuItemRadio,
 			Checked: s.ProxyMode == model.ModeDirect,
-			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SetProxyMode(model.ModeDirect) },
+			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SetProxyMode(model.ModeDirect); controller.Refresh() },
 		},
 		mygo.Separator(),
 		{
@@ -398,7 +401,7 @@ func buildTrayMenu(controller *app.App, showWindow func()) *mygo.Menu {
 			Label:   label("TUN 模式", "TUN Mode"),
 			Type:    mygo.MenuItemCheckbox,
 			Checked: s.TUNEnabled,
-			Click:   func(it *mygo.MenuItem, _ *mygo.Window) { controller.SetTUNMode(it.IsChecked()) },
+			Click:   func(it *mygo.MenuItem, _ *mygo.Window) { controller.SetTUNMode(it.IsChecked()); controller.Refresh() },
 		},
 		mygo.Separator(),
 		{
@@ -413,7 +416,7 @@ func buildTrayMenu(controller *app.App, showWindow func()) *mygo.Menu {
 				}
 				return label("检查更新...", "Check for Updates...")
 			}(),
-			Click: func(*mygo.MenuItem, *mygo.Window) { controller.CheckAppUpdates() },
+			Click: func(*mygo.MenuItem, *mygo.Window) { controller.CheckAppUpdates(); controller.Refresh() },
 		},
 		{
 			Label: label("退出", "Quit"),

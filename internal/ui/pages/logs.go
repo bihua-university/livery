@@ -5,113 +5,164 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
 	"github.com/bihua-university/livery/internal/icons"
+	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/theme"
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
-// Logs renders the dense terminal-style core log viewer backed by on-demand disk tailing.
-func Logs(c *ui.Context, a *app.App, p theme.Palette, s theme.TypeScale) {
-	a.SyncLogsForView()
+// logsShown is what the logs card shows: a placeholder, or the list following its end or not.
+type logsShown uint8
 
-	ui.Column(c).Fill().Padding(16).Gap(12).MinHeight(0).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-			levels := []string{
+const (
+	logsShowList logsShown = iota
+	logsShowFollowing
+	logsLoading
+	logsEmpty
+)
+
+// Logs renders the dense terminal-style core log viewer backed by on-demand disk tailing.
+func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	// The page loads the entries it shows as the filter changes and new ones arrive.
+	ui.WatchFunc(a.Rev, func(_, _ uint64) {
+		if a.SyncLogsForView() {
+			a.Touch()
+		}
+	}, nil)
+
+	ui.Column().Style(pageStyle).Children(func() {
+		ui.Row().Style(toolbarStyle).Children(func() {
+			level, commitLevel := components.Field(a, &a.LogLevelIdx)
+			components.Segmented(p, ts, level, []string{
 				a.Tr("全部", "All"),
 				"Info",
 				"Warn",
 				"Error",
 				"Debug",
-			}
-			components.Segmented(c.Key("log-lvl-seg"), p, s, &a.LogLevelIdx, levels)
+			}).Key("log-lvl-seg").OnChange(commitLevel)
 
-			ui.SearchField(c.Key("log-search"), &a.LogSearch).
+			search, commitSearch := components.Field(a, &a.LogSearch)
+			ui.SearchField(search).OnChange(commitSearch).
 				Placeholder(a.Tr("过滤日志关键字...", "Filter logs...")).
-				Width(220)
+				Key("log-search").Style(s.Width(220))
 
-			ui.Spacer(c)
+			ui.Spacer()
 
-			if a.LogsLoading && a.IsLogsLoaded() {
-				ui.Spinner(c).FontSize(13).TextColor(p.Primary).Label(a.Tr("正在刷新日志", "Refreshing logs"))
-			}
+			ui.Show(live(a, func() bool { return a.LogsLoading && a.IsLogsLoaded() }), func() {
+				ui.Spinner().Style(s.FontSize(13), s.TextColor(p.Primary)).Label(a.Tr("正在刷新日志", "Refreshing logs"))
+			})
 
-			autoBtn := components.ActionButton(c, p, s, nil, a.Tr("自动滚动", "Auto-scroll"))
-			if a.LogAutoScroll {
-				autoBtn.Background(p.Selected).BorderColor(p.Primary)
-			}
-			if autoBtn.Clicked() {
-				a.LogAutoScroll = !a.LogAutoScroll
-			}
+			components.ActionButton(p, ts, nil, a.Tr("自动滚动", "Auto-scroll")).
+				Style(s.Dynamic(func() s.Attr {
+					a.Track()
+					if a.LogAutoScroll {
+						return s.Of(s.Background(p.Selected), s.BorderColor(p.Primary))
+					}
+					return s.Attr{}
+				})).
+				OnClick(a.Act(func() { a.LogAutoScroll = !a.LogAutoScroll }))
 
-			pauseLbl := a.Tr("暂停", "Pause")
-			pauseIcon := icons.Pause
-			if a.LogPaused {
-				pauseLbl = a.Tr("继续", "Resume")
-				pauseIcon = icons.Play
-			}
-			if components.ActionButton(c, p, s, pauseIcon, pauseLbl).Clicked() {
-				a.LogPaused = !a.LogPaused
-			}
-			if a.LogStore != nil {
-				if components.IconActionButton(c, p, icons.Folder, a.Tr("打开日志目录", "Open Logs Folder")).Clicked() {
-					app.OpenFolderInOS(a.LogStore.Dir())
+			components.LiveActionButton(p, ts, func() (*ui.SVG, string) {
+				if a.Track(); a.LogPaused {
+					return icons.Play, a.Tr("继续", "Resume")
 				}
+				return icons.Pause, a.Tr("暂停", "Pause")
+			}).OnClick(a.Act(func() { a.LogPaused = !a.LogPaused }))
+			if a.LogStore != nil {
+				components.IconActionButton(p, icons.Folder, a.Tr("打开日志目录", "Open Logs Folder")).OnClick(func() {
+					app.OpenFolderInOS(a.LogStore.Dir())
+				})
 			}
-			if components.IconActionButton(c, p, icons.Copy, a.Tr("复制日志", "Copy Logs")).Clicked() {
-				copyVisibleLogs(a)
-			}
-			if components.IconActionButton(c, p, icons.Trash, a.Tr("清空日志", "Clear Logs")).Clicked() {
-				a.ClearLogs()
-			}
+			components.IconActionButton(p, icons.Copy, a.Tr("复制日志", "Copy Logs")).OnClick(a.Act(func() { copyVisibleLogs(a) }))
+			components.IconActionButton(p, icons.Trash, a.Tr("清空日志", "Clear Logs")).OnClick(a.Act(a.ClearLogs))
 		})
 
-		entries := a.Logs
-
-		ui.Column(c).Grow(1).MinHeight(0).Background(p.Card).Border(1, p.CardBorder).Radius(theme.RadiusXL).Clip().Children(func() {
-			if a.LogsLoading && !a.IsLogsLoaded() {
-				components.LoadingState(c, p, s,
-					a.Tr("正在加载运行日志...", "Loading logs..."),
-					a.Tr("按需从本地日志文件中读取最近记录", "Reading recent entries from local log file on demand"))
-				return
-			}
-			if len(entries) == 0 {
-				components.EmptyState(c, p, s, icons.Logs, a.Tr("暂无日志输出", "No log entries"), "", nil)
-				return
-			}
-
-			a.LogListState.FollowEnd = a.LogAutoScroll
-			a.LogListState.Key = func(i int) any {
-				return fmt.Sprintf("%d-%d", i, entries[i].Time.UnixNano())
-			}
-
-			ui.List(c.Key("logs-list"), &a.LogListState, len(entries), func(i int) {
-				entry := entries[i]
-				row := ui.Row(c).Padding(4, 12).Gap(10).AlignItems(ui.Start)
-				lvlColor := p.ForegroundSubtle
-				switch entry.Level {
-				case "warning", "warn":
-					row.Background(p.WarningSurface)
-					lvlColor = p.WarningSurfaceForeground
-				case "error", "fatal":
-					row.Background(p.DestructiveSurface)
-					lvlColor = p.DestructiveSurfaceFg
-				case "info":
-					lvlColor = p.IconBlue
+		ui.Column().Style(
+			s.Grow(1),
+			s.MinHeight(0),
+			s.Background(p.Card),
+			s.BorderWidth(1),
+			s.BorderColor(p.CardBorder),
+			s.Radius(theme.RadiusXL),
+			s.Overflow(s.Clip),
+		).Children(func() {
+			ui.DynamicOn(live(a, func() logsShown {
+				switch {
+				case a.LogsLoading && !a.IsLogsLoaded():
+					return logsLoading
+				case len(a.Logs) == 0:
+					return logsEmpty
+				case a.LogAutoScroll:
+					return logsShowFollowing
 				}
-				row.Children(func() {
-					ui.Text(c, entry.Time.Format("15:04:05")).
-						FontSize(s.SM).Font(theme.MonoFont()).FontFeatures("tnum").TextColor(p.ForegroundSubtlest).NoWrap()
-					ui.Text(c, fmt.Sprintf("%-5s", strings.ToUpper(shortLevel(entry.Level)))).
-						FontSize(s.SM).Font(theme.MonoFont()).FontWeight(600).TextColor(lvlColor).NoWrap()
-					ui.Text(c, entry.Message).
-						FontSize(s.SM).Font(theme.MonoFont()).TextColor(p.Foreground).Grow(1).Selectable()
-				})
-			}).Grow(1)
+				return logsShowList
+			}), func(shown logsShown) {
+				switch shown {
+				case logsLoading:
+					components.LoadingState(p, ts,
+						a.Tr("正在加载运行日志...", "Loading logs..."),
+						a.Tr("按需从本地日志文件中读取最近记录", "Reading recent entries from local log file on demand"))
+				case logsEmpty:
+					components.EmptyState(p, ts, icons.Logs, a.Tr("暂无日志输出", "No log entries"), "", nil)
+				default:
+					logsList(a, p, ts, shown == logsShowFollowing)
+				}
+			})
 		})
 	})
+}
+
+// logRow is a log entry as the list shows it, keyed by its time and how many entries of that
+// time came before it: the key stays as the window of entries slides, so rows already shown stay.
+type logRow struct {
+	key   string
+	entry model.LogEntry
+}
+
+func logsList(a *app.App, p theme.Palette, ts theme.TypeScale, follow bool) {
+	rows := live(a, func() []logRow {
+		out := make([]logRow, len(a.Logs))
+		seen := make(map[int64]int, len(a.Logs))
+		for i, e := range a.Logs {
+			at := e.Time.UnixNano()
+			out[i] = logRow{fmt.Sprintf("%d-%d", at, seen[at]), e}
+			seen[at]++
+		}
+		return out
+	})
+	key := func(r logRow) string { return r.key }
+	mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()))
+	list := ui.List(rows, key, func(r logRow, _ ui.ListRow) {
+		entry := r.entry
+		row := s.Of(s.Padding(4, 12), s.Gap(10), s.Align(s.Start))
+		lvlColor := p.ForegroundSubtle
+		switch entry.Level {
+		case "warning", "warn":
+			row = s.Of(row, s.Background(p.WarningSurface))
+			lvlColor = p.WarningSurfaceForeground
+		case "error", "fatal":
+			row = s.Of(row, s.Background(p.DestructiveSurface))
+			lvlColor = p.DestructiveSurfaceFg
+		case "info":
+			lvlColor = p.IconBlue
+		}
+		ui.Row().Style(row).Children(func() {
+			ui.Text(entry.Time.Format("15:04:05")).
+				Style(mono, s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtlest), s.NoWrap(true))
+			ui.Text(fmt.Sprintf("%-5s", strings.ToUpper(shortLevel(entry.Level)))).
+				Style(mono, s.FontWeight(s.Semibold), s.TextColor(lvlColor), s.NoWrap(true))
+			ui.Text(entry.Message).
+				Style(mono, s.TextColor(p.Foreground), s.Grow(1)).Selectable()
+		})
+	}).Style(s.Grow(1))
+	if follow {
+		list.FollowEnd()
+	}
+	list.Key("logs-list")
 }
 
 func copyVisibleLogs(a *app.App) {
