@@ -55,7 +55,7 @@ env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS GDK_BACKEND=x11 XDG_SESSION_T
 
 ## MyGo UI & Concurrency Conventions
 
-Livery uses MyGo 1.0 (`github.com/egoist/mygo` v1.0.0-beta). Generic rules live in `.agents/skills/mygo-maintenance/SKILL.md` (read it before major UI edits or `mygo` upgrades); interactive E2E driving instructions live in `.agents/skills/mygo-automation/SKILL.md`. Views run **once**; what changes is bound to signals.
+Livery uses MyGo 1.0 (`github.com/egoist/mygo` v1.0.0-beta). Generic rules are served by the pinned CLI via `go tool mygo skills get maintenance` (read it before major UI edits or `mygo` upgrades); interactive E2E driving instructions are served via `go tool mygo skills get automation` (see `.agents/skills/mygo-skills/SKILL.md`). Views run **once**; what changes is bound to signals.
 
 - **App state bridge:** `app.App` keeps its state in plain fields, written on the main thread. One signal counts their changes (`internal/app/uistate.go`): bindings, memos, `ui.Show`/`ui.For`/`ui.DynamicOn` keys and watches call `a.Track()` (or `pages.live` / `components.Live`) before reading App fields; whatever writes them calls `a.Touch()` afterwards. `UpdateUI` touches after its callback, and view handlers use `a.Act(fn)`. A field read in a view body without a binding never updates.
 - **Editing App fields:** widgets take signals. Use `components.Field(a, &a.X)` (signal plus the commit to give `OnChange` first, so later `OnChange` handlers read the new field) or `components.Mirror(a, get)` for a value the App sets itself (a switch whose action may fail). Prefer the helpers (`TextField`, `Checkbox`, `LabeledInput`, `SettingToggleItem`, `SegmentedValue`, `ModalShell`) that wire this.
