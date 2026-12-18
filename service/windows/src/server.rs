@@ -1,21 +1,21 @@
-//! Named Pipe server and session-bound proxy core supervisor.
+//! Named Pipe server and session-bound proxy core supervisor (blocking threads, no async runtime).
 
-use std::process::Stdio;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
-
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::process::Command;
-use tokio::sync::{Mutex, mpsc, watch};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::protocol::{
     CoreType, LogStream, PROTOCOL_VERSION, Request, Response, SERVICE_VERSION, ValidatedStart,
     validate_start,
 };
 use crate::win32::{
-    CREATE_NO_WINDOW, ProcessJob, create_pipe_instance, query_process_private_memory,
+    CREATE_NO_WINDOW, EventSignal, PipeEvent, PipeHandle, PipeServer, ProcessJob,
+    query_process_private_memory,
 };
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -26,7 +26,7 @@ struct ActiveCore {
     core_type: CoreType,
     pid: u32,
     job: Arc<ProcessJob>,
-    cancel_tx: watch::Sender<bool>,
+    signal: Arc<SessionSignal>,
 }
 
 struct SupervisorState {
@@ -51,8 +51,12 @@ impl CoreSupervisor {
         }
     }
 
-    pub async fn status_response(&self) -> Response {
-        let guard = self.state.lock().await;
+    pub fn status_response(&self) -> Response {
+        let Ok(guard) = self.state.lock() else {
+            return Response::Error {
+                message: "supervisor state unavailable".to_string(),
+            };
+        };
         match &guard.active {
             Some(active) => Response::Ok {
                 protocol_version: PROTOCOL_VERSION,
@@ -75,106 +79,186 @@ impl CoreSupervisor {
         }
     }
 
-    pub async fn stop_active(&self) {
-        let prev = {
-            let mut guard = self.state.lock().await;
-            guard.active.take()
-        };
+    pub fn stop_active(&self) {
+        let prev = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.active.take());
         if let Some(active) = prev {
-            let _ = active.cancel_tx.send(true);
+            active.signal.request_stop();
             active.job.terminate();
         }
     }
 
-    async fn clear_if_session(&self, session_id: u64, last_error: Option<String>) {
-        let mut guard = self.state.lock().await;
-        if guard
-            .active
-            .as_ref()
-            .is_some_and(|a| a.session_id == session_id)
-        {
-            guard.active = None;
-        }
-        if let Some(err) = last_error {
-            guard.last_error = err;
+    fn clear_if_session(&self, session_id: u64, last_error: Option<String>) {
+        if let Ok(mut guard) = self.state.lock() {
+            if guard
+                .active
+                .as_ref()
+                .is_some_and(|a| a.session_id == session_id)
+            {
+                guard.active = None;
+            }
+            if let Some(err) = last_error {
+                guard.last_error = err;
+            }
         }
     }
 }
 
-/// Runs the local Named Pipe accept loop until `shutdown_rx` signals `true`.
-pub async fn run_pipe_server(
-    pipe_name: &str,
-    mut shutdown_rx: watch::Receiver<bool>,
-) -> Result<(), String> {
-    let supervisor = CoreSupervisor::new();
-    let mut server = create_pipe_instance(pipe_name, true)?;
+struct SessionQueue {
+    logs: VecDeque<(LogStream, String)>,
+    stop_requested: bool,
+    child_exited: bool,
+    exit_code: Option<i32>,
+}
 
-    loop {
-        tokio::select! {
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() {
-                    break;
-                }
-            }
-            conn = server.connect() => {
-                if let Err(err) = conn {
-                    // Recreate the listening instance so transient client disconnects never stall accept.
-                    server = create_pipe_instance(pipe_name, false)?;
-                    let _ = err;
-                    continue;
-                }
-                let connected = server;
-                server = create_pipe_instance(pipe_name, false)?;
-                let sup = supervisor.clone();
-                let stop_rx = shutdown_rx.clone();
-                tokio::spawn(async move {
-                    handle_client(connected, sup, stop_rx, validate_start).await;
-                });
-            }
+struct SessionSignal {
+    queue: Mutex<SessionQueue>,
+    changed: Condvar,
+    not_full: Condvar,
+    cancel_io: EventSignal,
+}
+
+impl SessionSignal {
+    fn new(cancel_io: EventSignal) -> Self {
+        Self {
+            queue: Mutex::new(SessionQueue {
+                logs: VecDeque::new(),
+                stop_requested: false,
+                child_exited: false,
+                exit_code: None,
+            }),
+            changed: Condvar::new(),
+            not_full: Condvar::new(),
+            cancel_io,
         }
     }
 
-    supervisor.stop_active().await;
+    fn request_stop(&self) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.stop_requested = true;
+            self.changed.notify_all();
+            self.not_full.notify_all();
+        }
+        self.cancel_io.signal();
+    }
+
+    fn push_log(&self, stream: LogStream, line: String) -> bool {
+        let Ok(mut q) = self.queue.lock() else {
+            return false;
+        };
+        while q.logs.len() >= LOG_CHANNEL_CAPACITY && !q.stop_requested {
+            let Ok(next) = self.not_full.wait(q) else {
+                return false;
+            };
+            q = next;
+        }
+        if q.stop_requested {
+            return false;
+        }
+        q.logs.push_back((stream, line));
+        self.changed.notify_one();
+        true
+    }
+
+    fn mark_exited(&self, code: Option<i32>) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.child_exited = true;
+            q.exit_code = code;
+            self.changed.notify_all();
+        }
+    }
+}
+
+/// Runs the local Named Pipe accept loop until `stop` is signaled.
+pub fn run_pipe_server(pipe_name: &str, stop: EventSignal) -> Result<(), String> {
+    let supervisor = CoreSupervisor::new();
+    let mut active_sessions = Vec::<Arc<SessionSignal>>::new();
+    let mut server = PipeServer::create(pipe_name, true)?;
+
+    loop {
+        let connected = match server.accept(&stop) {
+            Ok(Some(c)) => c,
+            Ok(None) => break,
+            Err(_) => {
+                // Recreate the listening instance so transient client disconnects never stall accept.
+                server = PipeServer::create(pipe_name, false)?;
+                continue;
+            }
+        };
+        server = PipeServer::create(pipe_name, false)?;
+        active_sessions.retain(|s| !s.cancel_io.is_signaled());
+        let sup = supervisor.clone();
+        let stop_clone = stop.clone();
+        let cancel_io = match EventSignal::new() {
+            Ok(ev) => ev,
+            Err(_) => continue,
+        };
+        let signal = Arc::new(SessionSignal::new(cancel_io));
+        active_sessions.push(Arc::clone(&signal));
+        let _ = thread::Builder::new().spawn(move || {
+            handle_client(connected, sup, stop_clone, signal, validate_start);
+        });
+    }
+
+    for s in active_sessions {
+        s.request_stop();
+    }
+    supervisor.stop_active();
     Ok(())
 }
 
 type StartValidator = fn(CoreType, &str, &str, &str) -> Result<ValidatedStart, String>;
 
-async fn handle_client(
-    pipe: NamedPipeServer,
+fn handle_client(
+    pipe: PipeHandle,
     supervisor: CoreSupervisor,
-    shutdown_rx: watch::Receiver<bool>,
+    service_stop: EventSignal,
+    signal: Arc<SessionSignal>,
     validator: StartValidator,
 ) {
-    let (read_half, mut write_half) = tokio::io::split(pipe);
-    let mut reader = BufReader::new(read_half);
+    let Ok(read_ev) = PipeHandle::new_event() else {
+        signal.cancel_io.signal();
+        return;
+    };
+    let Ok(write_ev) = PipeHandle::new_event() else {
+        signal.cancel_io.signal();
+        return;
+    };
+    let mut reader = PipeLineReader::new(pipe.clone(), read_ev, service_stop.clone());
 
-    let Some(first_line) = read_bounded_line(&mut reader).await else {
+    let Some(first_line) = reader.read_bounded_line(MAX_REQUEST_BYTES) else {
+        signal.cancel_io.signal();
         return;
     };
     let req: Request = match serde_json::from_str(first_line.trim()) {
         Ok(r) => r,
         Err(err) => {
             let _ = write_response(
-                &mut write_half,
+                &pipe,
+                &write_ev,
                 &Response::Error {
                     message: format!("invalid request JSON: {err}"),
                 },
-            )
-            .await;
+            );
+            signal.cancel_io.signal();
             return;
         }
     };
 
     match req {
         Request::Version | Request::Status => {
-            let resp = supervisor.status_response().await;
-            let _ = write_response(&mut write_half, &resp).await;
+            let resp = supervisor.status_response();
+            let _ = write_response(&pipe, &write_ev, &resp);
+            signal.cancel_io.signal();
         }
         Request::Stop => {
-            supervisor.stop_active().await;
-            let resp = supervisor.status_response().await;
-            let _ = write_response(&mut write_half, &resp).await;
+            supervisor.stop_active();
+            let resp = supervisor.status_response();
+            let _ = write_response(&pipe, &write_ev, &resp);
+            signal.cancel_io.signal();
         }
         Request::Start {
             core_type,
@@ -185,177 +269,207 @@ async fn handle_client(
             let validated = match validator(core_type, &binary_path, &config_path, &work_dir) {
                 Ok(v) => v,
                 Err(message) => {
-                    let _ = write_response(&mut write_half, &Response::Error { message }).await;
+                    let _ = write_response(&pipe, &write_ev, &Response::Error { message });
+                    signal.cancel_io.signal();
                     return;
                 }
             };
-            run_core_session(validated, reader, write_half, supervisor, shutdown_rx).await;
+            run_core_session(validated, reader, pipe, write_ev, supervisor, signal);
         }
     }
 }
 
-async fn run_core_session<R, W>(
+fn run_core_session(
     validated: ValidatedStart,
-    mut reader: BufReader<R>,
-    mut writer: W,
+    mut reader: PipeLineReader,
+    pipe: PipeHandle,
+    write_ev: PipeEvent,
     supervisor: CoreSupervisor,
-    mut shutdown_rx: watch::Receiver<bool>,
-) where
-    R: tokio::io::AsyncRead + Unpin,
-    W: tokio::io::AsyncWrite + Unpin,
-{
-    supervisor.stop_active().await;
+    signal: Arc<SessionSignal>,
+) {
+    supervisor.stop_active();
 
     let mut cmd = Command::new(&validated.binary_path);
     cmd.args(&validated.args)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
             let msg = format!("failed to spawn core: {err}");
-            let _ = write_response(&mut writer, &Response::Error { message: msg }).await;
+            let _ = write_response(&pipe, &write_ev, &Response::Error { message: msg });
+            signal.cancel_io.signal();
             return;
         }
     };
 
-    let Some(pid) = child.id() else {
-        let _ = child.kill().await;
-        let _ = write_response(
-            &mut writer,
-            &Response::Error {
-                message: "core exited before PID assignment".to_string(),
-            },
-        )
-        .await;
-        return;
-    };
-
+    let pid = child.id();
     let job = match ProcessJob::assign_pid(pid) {
         Ok(j) => Arc::new(j),
         Err(err) => {
-            let _ = child.kill().await;
+            let _ = child.kill();
+            let _ = child.wait();
             let _ = write_response(
-                &mut writer,
+                &pipe,
+                &write_ev,
                 &Response::Error {
                     message: format!("failed to attach process guard: {err}"),
                 },
-            )
-            .await;
+            );
+            signal.cancel_io.signal();
             return;
         }
     };
 
     let session_id = supervisor.next_session.fetch_add(1, Ordering::Relaxed);
-    let (cancel_tx, mut cancel_rx) = watch::channel(false);
-    {
-        let mut guard = supervisor.state.lock().await;
+    if let Ok(mut guard) = supervisor.state.lock() {
         guard.last_error.clear();
         guard.active = Some(ActiveCore {
             session_id,
             core_type: validated.core_type,
             pid,
             job: Arc::clone(&job),
-            cancel_tx,
+            signal: Arc::clone(&signal),
         });
     }
 
-    if write_response(&mut writer, &Response::Started { pid })
-        .await
-        .is_err()
-    {
+    if write_response(&pipe, &write_ev, &Response::Started { pid }).is_err() {
+        signal.request_stop();
         job.terminate();
-        let _ = child.wait().await;
-        supervisor.clear_if_session(session_id, None).await;
+        let _ = child.wait();
+        supervisor.clear_if_session(session_id, None);
         return;
     }
 
-    let (log_tx, mut log_rx) = mpsc::channel::<(LogStream, String)>(LOG_CHANNEL_CAPACITY);
     if let Some(stdout) = child.stdout.take() {
-        spawn_log_pump(stdout, LogStream::Stdout, log_tx.clone());
+        spawn_log_pump(stdout, LogStream::Stdout, Arc::clone(&signal));
     }
     if let Some(stderr) = child.stderr.take() {
-        spawn_log_pump(stderr, LogStream::Stderr, log_tx.clone());
+        spawn_log_pump(stderr, LogStream::Stderr, Arc::clone(&signal));
     }
-    drop(log_tx);
+
+    // Monitor child exit on a dedicated thread so the session loop wakes immediately via Condvar.
+    let waiter_signal = Arc::clone(&signal);
+    let _ = thread::Builder::new().spawn(move || {
+        let code = child.wait().ok().and_then(|s| s.code());
+        waiter_signal.mark_exited(code);
+    });
+
+    // Monitor the client pipe for EOF, broken pipe, or an explicit Stop request.
+    reader.cancel = signal.cancel_io.clone();
+    let client_signal = Arc::clone(&signal);
+    let _ = thread::Builder::new().spawn(move || {
+        loop {
+            match reader.read_bounded_line(MAX_REQUEST_BYTES) {
+                None => {
+                    client_signal.request_stop();
+                    break;
+                }
+                Some(line) => {
+                    if matches!(
+                        serde_json::from_str::<Request>(line.trim()),
+                        Ok(Request::Stop)
+                    ) {
+                        client_signal.request_stop();
+                        break;
+                    }
+                }
+            }
+        }
+    });
 
     let mut last_err_line = String::new();
     let mut stopped_by_control = false;
     let mut exit_code: Option<i32> = None;
 
-    let mut client_buf = Vec::new();
-    loop {
-        tokio::select! {
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() {
+    'session: loop {
+        let (batch, stop_now, exited_now) = {
+            let Ok(mut q) = signal.queue.lock() else {
+                stopped_by_control = true;
+                break;
+            };
+            while q.logs.is_empty() && !q.stop_requested && !q.child_exited {
+                let Ok(next) = signal.changed.wait(q) else {
                     stopped_by_control = true;
-                    break;
-                }
+                    break 'session;
+                };
+                q = next;
             }
-            changed = cancel_rx.changed() => {
-                if changed.is_err() || *cancel_rx.borrow() {
-                    stopped_by_control = true;
-                    break;
-                }
+            let batch: Vec<(LogStream, String)> = q.logs.drain(..).collect();
+            if !batch.is_empty() {
+                signal.not_full.notify_all();
             }
-            // Any EOF, broken pipe, or stop command from the Livery client ends the core session.
-            client_res = reader.read_until(b'\n', &mut client_buf) => {
-                match client_res {
-                    Ok(0) | Err(_) => {
-                        stopped_by_control = true;
-                        break;
-                    }
-                    Ok(_) => {
-                        let line = String::from_utf8_lossy(&client_buf);
-                        if matches!(serde_json::from_str::<Request>(line.trim()), Ok(Request::Stop)) {
-                            stopped_by_control = true;
-                            break;
-                        }
-                        client_buf.clear();
-                    }
-                }
+            exit_code = q.exit_code;
+            (batch, q.stop_requested, q.child_exited)
+        };
+
+        for (stream, line) in batch {
+            if looks_like_error(&line) {
+                last_err_line.clone_from(&line);
             }
-            maybe_log = log_rx.recv() => {
-                if let Some((stream, line)) = maybe_log {
-                    if looks_like_error(&line) {
-                        last_err_line.clone_from(&line);
-                    }
-                    if write_response(&mut writer, &Response::Log { stream, line }).await.is_err() {
-                        stopped_by_control = true;
-                        break;
-                    }
-                }
-            }
-            wait_res = child.wait() => {
-                exit_code = wait_res.ok().and_then(|s| s.code());
+            if write_response(&pipe, &write_ev, &Response::Log { stream, line }).is_err() {
+                stopped_by_control = true;
                 break;
             }
+        }
+
+        if stop_now || stopped_by_control {
+            stopped_by_control = true;
+            break;
+        }
+        if exited_now {
+            break;
         }
     }
 
     if stopped_by_control {
+        signal.request_stop();
         job.terminate();
-        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
     } else {
         // Briefly drain trailing error lines emitted right before core exit.
-        let drain_deadline = tokio::time::Instant::now() + Duration::from_millis(200);
-        while let Ok(Some((stream, line))) =
-            tokio::time::timeout_at(drain_deadline, log_rx.recv()).await
-        {
-            if looks_like_error(&line) {
-                last_err_line.clone_from(&line);
+        let deadline = Instant::now() + Duration::from_millis(200);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
             }
-            if write_response(&mut writer, &Response::Log { stream, line })
-                .await
-                .is_err()
-            {
+            let batch: Vec<(LogStream, String)> = {
+                let Ok(mut q) = signal.queue.lock() else {
+                    break;
+                };
+                if q.logs.is_empty() {
+                    let Ok((next, _)) = signal.changed.wait_timeout(q, remaining) else {
+                        break;
+                    };
+                    q = next;
+                }
+                let items: Vec<_> = q.logs.drain(..).collect();
+                if !items.is_empty() {
+                    signal.not_full.notify_all();
+                }
+                items
+            };
+            if batch.is_empty() {
+                break;
+            }
+            let mut failed = false;
+            for (stream, line) in batch {
+                if looks_like_error(&line) {
+                    last_err_line.clone_from(&line);
+                }
+                if write_response(&pipe, &write_ev, &Response::Log { stream, line }).is_err() {
+                    failed = true;
+                    break;
+                }
+            }
+            if failed {
                 break;
             }
         }
+        signal.request_stop();
     }
 
     let final_err = if stopped_by_control || exit_code == Some(0) {
@@ -369,45 +483,40 @@ async fn run_core_session<R, W>(
         }
     };
 
-    supervisor
-        .clear_if_session(
-            session_id,
-            if final_err.is_empty() {
-                None
-            } else {
-                Some(final_err.clone())
-            },
-        )
-        .await;
+    supervisor.clear_if_session(
+        session_id,
+        if final_err.is_empty() {
+            None
+        } else {
+            Some(final_err.clone())
+        },
+    );
 
     let _ = write_response(
-        &mut writer,
+        &pipe,
+        &write_ev,
         &Response::Exited {
             code: exit_code,
             stopped: stopped_by_control,
             last_error: final_err,
         },
-    )
-    .await;
+    );
 }
 
-fn spawn_log_pump<R>(pipe: R, stream: LogStream, tx: mpsc::Sender<(LogStream, String)>)
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-{
-    tokio::spawn(async move {
+fn spawn_log_pump<R: Read + Send + 'static>(pipe: R, stream: LogStream, signal: Arc<SessionSignal>) {
+    let _ = thread::Builder::new().spawn(move || {
         let mut reader = BufReader::new(pipe);
         let mut line = String::new();
         loop {
             line.clear();
-            match reader.read_line(&mut line).await {
+            match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
                     if trimmed.is_empty() {
                         continue;
                     }
-                    if tx.send((stream, trimmed)).await.is_err() {
+                    if !signal.push_log(stream, trimmed) {
                         break;
                     }
                 }
@@ -421,178 +530,234 @@ fn looks_like_error(line: &str) -> bool {
     lower.contains("error") || lower.contains("fatal")
 }
 
-async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-) -> Option<String> {
-    let mut buf = Vec::new();
-    let mut total = 0usize;
-    loop {
-        let chunk = reader.fill_buf().await.ok()?;
-        if chunk.is_empty() {
-            if buf.is_empty() {
+struct PipeLineReader {
+    pipe: PipeHandle,
+    ev: PipeEvent,
+    cancel: EventSignal,
+    buf: Vec<u8>,
+    pos: usize,
+    end: usize,
+}
+
+impl PipeLineReader {
+    fn new(pipe: PipeHandle, ev: PipeEvent, cancel: EventSignal) -> Self {
+        Self {
+            pipe,
+            ev,
+            cancel,
+            buf: vec![0u8; 4096],
+            pos: 0,
+            end: 0,
+        }
+    }
+
+    fn read_bounded_line(&mut self, max_bytes: usize) -> Option<String> {
+        let mut out = Vec::new();
+        loop {
+            if self.pos >= self.end {
+                let n = self
+                    .pipe
+                    .read_cancelable(&mut self.buf, &self.ev, &self.cancel)
+                    .ok()?;
+                if n == 0 {
+                    if self.cancel.is_signaled() || out.is_empty() {
+                        return None;
+                    }
+                    return String::from_utf8(out).ok();
+                }
+                self.pos = 0;
+                self.end = n;
+            }
+            let chunk = &self.buf[self.pos..self.end];
+            if let Some(nl) = chunk.iter().position(|&b| b == b'\n') {
+                let take = nl + 1;
+                if out.len().saturating_add(take) > max_bytes {
+                    return None;
+                }
+                out.extend_from_slice(&chunk[..take]);
+                self.pos += take;
+                return String::from_utf8(out).ok();
+            }
+            if out.len().saturating_add(chunk.len()) > max_bytes {
                 return None;
             }
-            return String::from_utf8(buf).ok();
+            out.extend_from_slice(chunk);
+            self.pos = self.end;
         }
-        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
-            let take = pos + 1;
-            if total.saturating_add(take) > MAX_REQUEST_BYTES {
-                return None;
-            }
-            buf.extend_from_slice(&chunk[..take]);
-            reader.consume(take);
-            return String::from_utf8(buf).ok();
-        }
-        let len = chunk.len();
-        if total.saturating_add(len) > MAX_REQUEST_BYTES {
-            return None;
-        }
-        buf.extend_from_slice(chunk);
-        total += len;
-        reader.consume(len);
     }
 }
 
-async fn write_response<W: tokio::io::AsyncWrite + Unpin>(
-    writer: &mut W,
-    resp: &Response,
-) -> std::io::Result<()> {
-    let mut line = serde_json::to_string(resp)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+fn write_response(pipe: &PipeHandle, ev: &PipeEvent, resp: &Response) -> io::Result<()> {
+    let mut line =
+        serde_json::to_string(resp).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     line.push('\n');
-    writer.write_all(line.as_bytes()).await?;
-    writer.flush().await
+    pipe.write_all(line.as_bytes(), ev)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::windows::named_pipe::ClientOptions;
+    use crate::win32::connect_pipe_client;
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn pipe_version_status_and_session_disconnect_cleanup()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let pipe_name = format!(r"\\.\pipe\livery-service-test-{}", std::process::id());
-        let (stop_tx, stop_rx) = watch::channel(false);
+    struct TestClient {
+        pipe: PipeHandle,
+        wev: PipeEvent,
+        reader: PipeLineReader,
+    }
 
-        let pipe_for_server = pipe_name.clone();
-        let server_task = tokio::spawn(async move {
+    impl TestClient {
+        fn connect(pipe_name: &str) -> Result<Self, Box<dyn std::error::Error>> {
+            let pipe = connect_pipe_client(pipe_name)?;
+            Ok(Self {
+                reader: PipeLineReader::new(pipe.clone(), PipeHandle::new_event()?, EventSignal::new()?),
+                pipe,
+                wev: PipeHandle::new_event()?,
+            })
+        }
+
+        fn send(&self, req: &Request) -> io::Result<()> {
+            write_raw(&self.pipe, &self.wev, &serde_json::to_string(req).map_err(io::Error::other)?)
+        }
+
+        fn next(&mut self) -> Result<Response, Box<dyn std::error::Error>> {
+            let line = self.reader.read_bounded_line(MAX_REQUEST_BYTES).ok_or("pipe EOF")?;
+            Ok(serde_json::from_str(line.trim())?)
+        }
+
+        fn start_cmd(&mut self, script: &str) -> Result<u32, Box<dyn std::error::Error>> {
+            self.send(&Request::Start {
+                core_type: CoreType::Mihomo,
+                binary_path: r"C:\Windows\System32\cmd.exe".to_string(),
+                config_path: script.to_string(),
+                work_dir: String::new(),
+            })?;
+            match self.next()? {
+                Response::Started { pid } if pid > 0 => Ok(pid),
+                other => Err(format!("expected Started, got {other:?}").into()),
+            }
+        }
+    }
+
+    fn write_raw(pipe: &PipeHandle, ev: &PipeEvent, json: &str) -> io::Result<()> {
+        pipe.write_all(format!("{json}\n").as_bytes(), ev)
+    }
+
+    fn spawn_test_server(pipe_name: &str, stop: &EventSignal) -> thread::JoinHandle<Result<(), String>> {
+        let pipe = pipe_name.to_string();
+        let stop = stop.clone();
+        thread::spawn(move || {
             let supervisor = CoreSupervisor::new();
-            let mut server = create_pipe_instance(&pipe_for_server, true)?;
-            let mut rx = stop_rx;
-            loop {
-                tokio::select! {
-                    _ = rx.changed() => {
-                        if *rx.borrow() {
-                            break;
+            let mut server = PipeServer::create(&pipe, true)?;
+            let mut sessions = Vec::<Arc<SessionSignal>>::new();
+            while let Some(connected) = server.accept(&stop)? {
+                server = PipeServer::create(&pipe, false)?;
+                let sup = supervisor.clone();
+                let sstop = stop.clone();
+                let sig = Arc::new(SessionSignal::new(EventSignal::new()?));
+                sessions.push(Arc::clone(&sig));
+                thread::spawn(move || {
+                    handle_client(connected, sup, sstop, sig, |core_type, bin, script, _| {
+                        if bin != r"C:\Windows\System32\cmd.exe" {
+                            return Err("rejected by test validator".to_string());
                         }
-                    }
-                    conn = server.connect() => {
-                        conn.map_err(|e| e.to_string())?;
-                        let connected = server;
-                        server = create_pipe_instance(&pipe_for_server, false)?;
-                        let sup = supervisor.clone();
-                        let srx = rx.clone();
-                        tokio::spawn(async move {
-                            // Use a test validator permitting cmd.exe /C timeout for spawn+disconnect test.
-                            handle_client(connected, sup, srx, |core_type, bin, _cfg, _work| {
-                                Ok(ValidatedStart {
-                                    core_type,
-                                    binary_path: std::path::PathBuf::from(bin),
-                                    args: vec!["/C".to_string(), "echo hello-from-core & ping -n 20 127.0.0.1 >nul".to_string()],
-                                })
-                            })
-                            .await;
-                        });
-                    }
-                }
+                        Ok(ValidatedStart {
+                            core_type,
+                            binary_path: std::path::PathBuf::from(bin),
+                            args: vec!["/C".to_string(), script.to_string()],
+                        })
+                    });
+                });
             }
-            supervisor.stop_active().await;
-            Ok::<(), String>(())
-        });
-
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        // 1. Version request returns protocol & service versions.
-        let mut client = ClientOptions::new().open(&pipe_name)?;
-        client
-            .write_all(format!("{}\n", serde_json::to_string(&Request::Version)?).as_bytes())
-            .await?;
-        let mut reader = BufReader::new(client);
-        let mut line = String::new();
-        reader.read_line(&mut line).await?;
-        let resp: Response = serde_json::from_str(line.trim())?;
-        assert!(matches!(
-            resp,
-            Response::Ok {
-                protocol_version: PROTOCOL_VERSION,
-                running: false,
-                ..
+            for s in sessions {
+                s.request_stop();
             }
-        ));
+            supervisor.stop_active();
+            Ok(())
+        })
+    }
 
-        // 2. Start a core session, observe Started + Log, then drop client to simulate crash.
-        let session_pipe = ClientOptions::new().open(&pipe_name)?;
-        let (sr, mut sw) = tokio::io::split(session_pipe);
-        let start_req = Request::Start {
-            core_type: CoreType::Mihomo,
-            binary_path: r"C:\Windows\System32\cmd.exe".to_string(),
-            config_path: String::new(),
-            work_dir: String::new(),
-        };
-        sw.write_all(format!("{}\n", serde_json::to_string(&start_req)?).as_bytes())
-            .await?;
+    fn query_status(pipe_name: &str) -> Result<Response, Box<dyn std::error::Error>> {
+        let mut c = TestClient::connect(pipe_name)?;
+        c.send(&Request::Status)?;
+        c.next()
+    }
 
-        let mut sreader = BufReader::new(sr);
-        line.clear();
-        sreader.read_line(&mut line).await?;
-        let started: Response = serde_json::from_str(line.trim())?;
-        let pid = match started {
-            Response::Started { pid } if pid > 0 => pid,
-            other => return Err(format!("expected Started with pid, got {other:?}").into()),
-        };
+    #[test]
+    fn pipe_protocol_lifecycle_and_concurrency() -> Result<(), Box<dyn std::error::Error>> {
+        let pipe_name = format!(r"\\.\pipe\livery-service-test-{}", std::process::id());
+        let stop = EventSignal::new()?;
+        let server_thread = spawn_test_server(&pipe_name, &stop);
+        thread::sleep(Duration::from_millis(50));
 
-        line.clear();
-        sreader.read_line(&mut line).await?;
-        let log_ev: Response = serde_json::from_str(line.trim())?;
-        assert!(matches!(log_ev, Response::Log { .. }));
+        // Version and malformed JSON handling.
+        let mut vc = TestClient::connect(&pipe_name)?;
+        vc.send(&Request::Version)?;
+        assert!(matches!(vc.next()?, Response::Ok { protocol_version: PROTOCOL_VERSION, running: false, .. }));
+        let bad = TestClient::connect(&pipe_name)?;
+        write_raw(&bad.pipe, &bad.wev, "{not-json")?;
+        let mut bad = bad;
+        assert!(matches!(bad.next()?, Response::Error { .. }));
 
-        // Verify Status reports running + matching PID.
-        let mut status_client = ClientOptions::new().open(&pipe_name)?;
-        status_client
-            .write_all(format!("{}\n", serde_json::to_string(&Request::Status)?).as_bytes())
-            .await?;
-        let mut status_reader = BufReader::new(status_client);
-        line.clear();
-        status_reader.read_line(&mut line).await?;
-        let st: Response = serde_json::from_str(line.trim())?;
-        assert!(matches!(st, Response::Ok { running: true, pid: p, .. } if p == pid));
-
-        // Drop the session pipe -> service must terminate the core automatically.
-        drop(sreader);
-        drop(sw);
-
+        // Start + log + Status + disconnect cleanup.
+        let mut sess = TestClient::connect(&pipe_name)?;
+        let pid = sess.start_cmd("echo hello-from-core & ping -n 20 127.0.0.1 >nul")?;
+        assert!(matches!(sess.next()?, Response::Log { .. }));
+        assert!(matches!(query_status(&pipe_name)?, Response::Ok { running: true, pid: p, .. } if p == pid));
+        drop(sess);
         let mut stopped = false;
         for _ in 0..30 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let mut c = ClientOptions::new().open(&pipe_name)?;
-            c.write_all(format!("{}\n", serde_json::to_string(&Request::Status)?).as_bytes())
-                .await?;
-            let mut r = BufReader::new(c);
-            line.clear();
-            r.read_line(&mut line).await?;
-            if let Ok(Response::Ok { running: false, .. }) = serde_json::from_str(line.trim()) {
+            thread::sleep(Duration::from_millis(50));
+            if matches!(query_status(&pipe_name)?, Response::Ok { running: false, .. }) {
                 stopped = true;
                 break;
             }
         }
-        assert!(
-            stopped,
-            "expected core to terminate after session pipe drop"
-        );
+        assert!(stopped, "core should terminate after session pipe drop");
 
-        let _ = stop_tx.send(true);
-        let _ = tokio::time::timeout(Duration::from_secs(3), server_task).await;
+        // Log burst (>256 lines) + in-band Stop on the same duplex pipe must not deadlock.
+        let mut burst = TestClient::connect(&pipe_name)?;
+        let _ = burst.start_cmd("(for /L %i in (1,1,320) do @echo burst-%i) & ping -n 20 127.0.0.1 >nul")?;
+        for _ in 0..5 {
+            assert!(matches!(burst.next()?, Response::Log { .. }));
+        }
+        burst.send(&Request::Stop)?;
+        let mut saw_stopped = false;
+        while let Ok(ev) = burst.next() {
+            if matches!(ev, Response::Exited { stopped: true, .. }) {
+                saw_stopped = true;
+                break;
+            }
+        }
+        assert!(saw_stopped, "expected Exited(stopped=true) after Stop");
+
+        // Replacement Start stops the previous session while keeping the new PID active.
+        let mut s1 = TestClient::connect(&pipe_name)?;
+        let _ = s1.start_cmd("ping -n 20 127.0.0.1 >nul")?;
+        let mut s2 = TestClient::connect(&pipe_name)?;
+        let pid2 = s2.start_cmd("ping -n 20 127.0.0.1 >nul")?;
+        assert!(matches!(s1.next()?, Response::Exited { stopped: true, .. }));
+        assert!(matches!(query_status(&pipe_name)?, Response::Ok { running: true, pid: p, .. } if p == pid2));
+
+        // Failing child captures exit code and trailing stderr error.
+        let mut failing = TestClient::connect(&pipe_name)?;
+        let _ = failing.start_cmd("echo FATAL boom 1>&2 & exit /b 7")?;
+        let mut saw_err = false;
+        while let Ok(ev) = failing.next() {
+            if let Response::Exited { code, stopped, last_error } = ev {
+                assert_eq!(code, Some(7));
+                assert!(!stopped);
+                assert!(last_error.contains("FATAL boom"), "unexpected last_error: {last_error:?}");
+                saw_err = true;
+                break;
+            }
+        }
+        assert!(saw_err, "expected Exited(code=7) from failing child");
+
+        // Stop signal wakes ConnectNamedPipe promptly.
+        let t0 = Instant::now();
+        stop.signal();
+        server_thread.join().map_err(|_| "server thread panicked")??;
+        assert!(t0.elapsed() < Duration::from_secs(2), "shutdown took {:?}", t0.elapsed());
         Ok(())
     }
 }

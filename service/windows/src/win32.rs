@@ -1,4 +1,4 @@
-//! Isolated Win32 FFI boundary for SCM, Job Objects, security descriptors, and process memory.
+//! Isolated Win32 FFI boundary for SCM, Named Pipes, Job Objects, security descriptors, and process memory.
 //!
 //! Every `unsafe` Win32 call in `livery-service` lives in this module and exposes safe Rust
 //! wrappers to the rest of the crate.
@@ -7,20 +7,20 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
+use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
-    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, GetLastError, HANDLE, LocalFree,
-    NO_ERROR,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_PIPE_CONNECTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
+    ERROR_SERVICE_NOT_ACTIVE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -30,11 +30,19 @@ use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
 };
-use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW,
+    PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2,
@@ -50,12 +58,15 @@ use windows_sys::Win32::System::Services::{
     StartServiceW,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_TERMINATE, ResetEvent, SetEvent, WaitForMultipleObjects,
 };
 
 use crate::protocol::{SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_NAME};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
+const WAIT_OBJECT_1: u32 = WAIT_OBJECT_0 + 1;
 
 /// Local-only Named Pipe DACL: SYSTEM and Administrators get full access; Authenticated Users
 /// get read/write access to talk to the local service. Remote callers are rejected separately
@@ -66,10 +77,10 @@ const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
 /// Users can read and execute the binary (for version probes) but cannot modify or replace it.
 const PROTECTED_DIR_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;AU)";
 
-type ServiceEntryFn = fn(watch::Receiver<bool>);
+type ServiceEntryFn = fn(EventSignal);
 
 static SERVICE_ENTRY: OnceLock<ServiceEntryFn> = OnceLock::new();
-static SERVICE_STOP_TX: OnceLock<Mutex<Option<watch::Sender<bool>>>> = OnceLock::new();
+static SERVICE_STOP: OnceLock<Mutex<Option<EventSignal>>> = OnceLock::new();
 static SERVICE_STATUS_HANDLE_RAW: AtomicUsize = AtomicUsize::new(0);
 
 pub fn to_wide(s: &str) -> Vec<u16> {
@@ -87,7 +98,310 @@ pub fn path_to_wide(p: &Path) -> Vec<u16> {
 }
 
 fn last_os_error(action: &str) -> String {
-    format!("{action}: {}", std::io::Error::last_os_error())
+    format!("{action}: {}", io::Error::last_os_error())
+}
+
+struct OwnedHandle(HANDLE);
+
+// SAFETY: Win32 kernel handles (events, pipes, jobs) are safe to transfer across threads.
+unsafe impl Send for OwnedHandle {}
+// SAFETY: Kernel calls performed through `OwnedHandle` are thread-safe.
+unsafe impl Sync for OwnedHandle {}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: `self.0` is owned exclusively and closed once on drop.
+            unsafe {
+                CloseHandle(self.0);
+            }
+            self.0 = null_mut();
+        }
+    }
+}
+
+fn create_manual_event() -> Result<OwnedHandle, String> {
+    // SAFETY: Unnamed manual-reset event initialized to non-signaled state.
+    let h = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if h.is_null() {
+        return Err(last_os_error("CreateEventW"));
+    }
+    Ok(OwnedHandle(h))
+}
+
+/// Shareable manual-reset Win32 event paired with an atomic flag for lock-free cancellation.
+#[derive(Clone)]
+pub struct EventSignal {
+    inner: Arc<EventSignalInner>,
+}
+
+struct EventSignalInner {
+    event: OwnedHandle,
+    flag: AtomicBool,
+}
+
+impl EventSignal {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            inner: Arc::new(EventSignalInner {
+                event: create_manual_event()?,
+                flag: AtomicBool::new(false),
+            }),
+        })
+    }
+
+    pub fn signal(&self) {
+        self.inner.flag.store(true, Ordering::Release);
+        // SAFETY: `self.inner.event.0` is a valid event handle kept alive by `Arc`.
+        unsafe {
+            let _ = SetEvent(self.inner.event.0);
+        }
+    }
+
+    pub fn is_signaled(&self) -> bool {
+        self.inner.flag.load(Ordering::Acquire)
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.inner.event.0
+    }
+}
+
+/// Connected overlapped Named Pipe handle allowing concurrent reads and writes across threads.
+#[derive(Clone)]
+pub struct PipeHandle {
+    handle: Arc<OwnedHandle>,
+}
+
+impl PipeHandle {
+    pub fn new_event() -> io::Result<PipeEvent> {
+        create_manual_event().map(PipeEvent).map_err(io::Error::other)
+    }
+
+    /// Reads bytes using overlapped I/O, returning `Ok(0)` on EOF/broken pipe or when `cancel` fires.
+    pub fn read_cancelable(
+        &self,
+        buf: &mut [u8],
+        io_ev: &PipeEvent,
+        cancel: &EventSignal,
+    ) -> io::Result<usize> {
+        if cancel.is_signaled() {
+            return Ok(0);
+        }
+        // SAFETY: `io_ev.0.0` is a valid manual-reset event owned by the caller's reader thread.
+        unsafe {
+            let _ = ResetEvent(io_ev.0.0);
+        }
+        // SAFETY: All-zero `OVERLAPPED` with `hEvent` set is valid for overlapped pipe reads.
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = io_ev.0.0;
+
+        let want = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        let mut read = 0u32;
+        // SAFETY: `self.handle.0` is an overlapped pipe handle; `buf` and `ov` stay valid until
+        // the operation completes or is cancelled and drained via `GetOverlappedResult(..., 1)`.
+        let ok = unsafe { ReadFile(self.handle.0, buf.as_mut_ptr(), want, &mut read, &mut ov) };
+        if ok != 0 {
+            return Ok(read as usize);
+        }
+        let err = unsafe { GetLastError() };
+        match err {
+            ERROR_BROKEN_PIPE | ERROR_NO_DATA => return Ok(0),
+            ERROR_IO_PENDING => {}
+            _ => return Err(io::Error::from_raw_os_error(err as i32)),
+        }
+
+        let handles = [io_ev.0.0, cancel.raw()];
+        // SAFETY: Both event handles remain valid for the duration of the wait.
+        let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+        if waited == WAIT_OBJECT_1 {
+            // SAFETY: Cancel only this `ov` and wait synchronously so the kernel releases `buf`/`ov`.
+            unsafe {
+                let _ = CancelIoEx(self.handle.0, &ov);
+                let _ = GetOverlappedResult(self.handle.0, &ov, &mut read, 1);
+            }
+            return Ok(0);
+        }
+        if waited != WAIT_OBJECT_0 {
+            unsafe {
+                let _ = CancelIoEx(self.handle.0, &ov);
+                let _ = GetOverlappedResult(self.handle.0, &ov, &mut read, 1);
+            }
+            return Err(io::Error::last_os_error());
+        }
+
+        // SAFETY: `io_ev` signaled completion of `ov`.
+        let done = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut read, 0) };
+        if done == 0 {
+            let code = unsafe { GetLastError() };
+            if code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA {
+                return Ok(0);
+            }
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        Ok(read as usize)
+    }
+
+    /// Writes all bytes using overlapped I/O so concurrent reads never block writes.
+    pub fn write_all(&self, mut data: &[u8], io_ev: &PipeEvent) -> io::Result<()> {
+        while !data.is_empty() {
+            // SAFETY: `io_ev.0.0` is a valid manual-reset event owned by the caller's writer thread.
+            unsafe {
+                let _ = ResetEvent(io_ev.0.0);
+            }
+            // SAFETY: All-zero `OVERLAPPED` with `hEvent` set is valid for overlapped pipe writes.
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            ov.hEvent = io_ev.0.0;
+
+            let chunk = u32::try_from(data.len()).unwrap_or(u32::MAX);
+            let mut written = 0u32;
+            // SAFETY: `data` and `ov` stay alive until the overlapped write finishes.
+            let ok = unsafe { WriteFile(self.handle.0, data.as_ptr(), chunk, &mut written, &mut ov) };
+            if ok == 0 {
+                let err = unsafe { GetLastError() };
+                if err != ERROR_IO_PENDING {
+                    return Err(io::Error::from_raw_os_error(err as i32));
+                }
+                // SAFETY: Wait synchronously for this overlapped write to complete.
+                let done = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut written, 1) };
+                if done == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            if written == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "pipe write returned 0 bytes"));
+            }
+            data = &data[written as usize..];
+        }
+        Ok(())
+    }
+}
+
+/// Thread-local manual-reset event reused across overlapped reads or writes on a `PipeHandle`.
+pub struct PipeEvent(OwnedHandle);
+
+/// Listening overlapped Named Pipe server instance protected by `PIPE_SDDL`.
+pub struct PipeServer {
+    handle: OwnedHandle,
+}
+
+impl PipeServer {
+    pub fn create(pipe_name: &str, first: bool) -> Result<Self, String> {
+        let sd = SecurityDescriptor::for_pipe()?;
+        let sa = sd.security_attributes();
+        let wide_name = to_wide(pipe_name);
+        let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if first {
+            open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
+        let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        // SAFETY: `wide_name` is NUL-terminated UTF-16 and `sa` stays valid for `CreateNamedPipeW`.
+        let h = unsafe {
+            CreateNamedPipeW(
+                wide_name.as_ptr(),
+                open_mode,
+                pipe_mode,
+                PIPE_UNLIMITED_INSTANCES,
+                PIPE_BUFFER_BYTES,
+                PIPE_BUFFER_BYTES,
+                0,
+                &sa,
+            )
+        };
+        if h == INVALID_HANDLE_VALUE || h.is_null() {
+            return Err(last_os_error(&format!("create named pipe {pipe_name}")));
+        }
+        Ok(Self {
+            handle: OwnedHandle(h),
+        })
+    }
+
+    /// Waits for a client connection or returns `Ok(None)` when `stop` is signaled.
+    pub fn accept(self, stop: &EventSignal) -> Result<Option<PipeHandle>, String> {
+        if stop.is_signaled() {
+            return Ok(None);
+        }
+        let io_ev = create_manual_event()?;
+        // SAFETY: All-zero `OVERLAPPED` with `hEvent` set is valid for `ConnectNamedPipe`.
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = io_ev.0;
+
+        // SAFETY: `self.handle.0` is an overlapped pipe server handle; `ov` stays valid until settled.
+        let ok = unsafe { ConnectNamedPipe(self.handle.0, &mut ov) };
+        if ok != 0 {
+            return Ok(Some(PipeHandle {
+                handle: Arc::new(self.handle),
+            }));
+        }
+        let err = unsafe { GetLastError() };
+        match err {
+            ERROR_PIPE_CONNECTED => {
+                return Ok(Some(PipeHandle {
+                    handle: Arc::new(self.handle),
+                }));
+            }
+            ERROR_IO_PENDING => {}
+            _ => {
+                return Err(format!(
+                    "ConnectNamedPipe: {}",
+                    io::Error::from_raw_os_error(err as i32)
+                ));
+            }
+        }
+
+        let handles = [io_ev.0, stop.raw()];
+        // SAFETY: Both event handles remain valid while waiting.
+        let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+        let mut dummy = 0u32;
+        if waited == WAIT_OBJECT_1 {
+            unsafe {
+                let _ = CancelIoEx(self.handle.0, &ov);
+                let _ = GetOverlappedResult(self.handle.0, &ov, &mut dummy, 1);
+            }
+            return Ok(None);
+        }
+        if waited != WAIT_OBJECT_0 {
+            unsafe {
+                let _ = CancelIoEx(self.handle.0, &ov);
+                let _ = GetOverlappedResult(self.handle.0, &ov, &mut dummy, 1);
+            }
+            return Err(last_os_error("WaitForMultipleObjects(ConnectNamedPipe)"));
+        }
+
+        let done = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut dummy, 0) };
+        if done == 0 {
+            return Err(last_os_error("GetOverlappedResult(ConnectNamedPipe)"));
+        }
+        Ok(Some(PipeHandle {
+            handle: Arc::new(self.handle),
+        }))
+    }
+}
+
+/// Opens an overlapped client handle to `pipe_name` (used by tests).
+#[cfg(test)]
+pub fn connect_pipe_client(pipe_name: &str) -> io::Result<PipeHandle> {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
+    let wide = to_wide(pipe_name);
+    // SAFETY: `wide` is NUL-terminated UTF-16 and opens an existing local pipe with overlapped I/O.
+    let h = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE || h.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(PipeHandle {
+        handle: Arc::new(OwnedHandle(h)),
+    })
 }
 
 /// Owned Windows security descriptor allocated by Win32 (`LocalFree` on drop).
@@ -127,18 +441,6 @@ impl SecurityDescriptor {
             bInheritHandle: 0,
         }
     }
-}
-
-/// Creates a local-only Named Pipe server instance protected by `PIPE_SDDL`.
-pub fn create_pipe_instance(pipe_name: &str, first: bool) -> Result<NamedPipeServer, String> {
-    let sd = SecurityDescriptor::for_pipe()?;
-    let mut sa = sd.security_attributes();
-    let mut opts = ServerOptions::new();
-    opts.first_pipe_instance(first).reject_remote_clients(true);
-    // SAFETY: `sa` points to `sd`'s valid security descriptor for the duration of `create_with_security_attributes_raw`.
-    let pipe = unsafe { opts.create_with_security_attributes_raw(pipe_name, (&raw mut sa).cast()) }
-        .map_err(|e| format!("create named pipe {pipe_name}: {e}"))?;
-    Ok(pipe)
 }
 
 impl Drop for SecurityDescriptor {
@@ -183,7 +485,7 @@ pub fn set_protected_dir_acl(path: &Path) -> Result<(), String> {
     if status != NO_ERROR {
         return Err(format!(
             "SetNamedSecurityInfoW failed: {}",
-            std::io::Error::from_raw_os_error(status as i32)
+            io::Error::from_raw_os_error(status as i32)
         ));
     }
     Ok(())
@@ -202,13 +504,8 @@ pub fn schedule_delete_on_reboot(path: &Path) {
 /// Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so the managed proxy
 /// core (and any children it spawns) terminates atomically whenever dropped or terminated.
 pub struct ProcessJob {
-    handle: HANDLE,
+    handle: OwnedHandle,
 }
-
-// SAFETY: A Win32 Job Object handle is process-wide kernel state safe to move across threads.
-unsafe impl Send for ProcessJob {}
-// SAFETY: Operations on the handle (`TerminateJobObject`) are thread-safe kernel syscalls.
-unsafe impl Sync for ProcessJob {}
 
 impl ProcessJob {
     pub fn assign_pid(pid: u32) -> Result<Self, String> {
@@ -217,17 +514,17 @@ impl ProcessJob {
         if job.is_null() {
             return Err(last_os_error("CreateJobObjectW"));
         }
-        let guard = Self { handle: job };
-
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe {
-            // SAFETY: POD Win32 struct where all-zero is a valid initial state.
-            std::mem::zeroed()
+        let guard = Self {
+            handle: OwnedHandle(job),
         };
+
+        // SAFETY: POD Win32 struct where all-zero is a valid initial state.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `guard.handle` is a valid Job Object and `info` matches `JobObjectExtendedLimitInformation`.
+        // SAFETY: `guard.handle.0` is a valid Job Object and `info` matches `JobObjectExtendedLimitInformation`.
         let set_ok = unsafe {
             SetInformationJobObject(
-                guard.handle,
+                guard.handle.0,
                 JobObjectExtendedLimitInformation,
                 (&raw const info).cast::<c_void>(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -242,8 +539,8 @@ impl ProcessJob {
         if proc.is_null() {
             return Err(last_os_error("OpenProcess"));
         }
-        // SAFETY: Both `guard.handle` and `proc` are valid Win32 handles.
-        let assigned = unsafe { AssignProcessToJobObject(guard.handle, proc) };
+        // SAFETY: Both `guard.handle.0` and `proc` are valid Win32 handles.
+        let assigned = unsafe { AssignProcessToJobObject(guard.handle.0, proc) };
         // SAFETY: `proc` is owned locally and no longer needed after assignment.
         unsafe {
             CloseHandle(proc);
@@ -255,23 +552,11 @@ impl ProcessJob {
     }
 
     pub fn terminate(&self) {
-        if !self.handle.is_null() {
-            // SAFETY: `self.handle` is a live Job Object owned by `self`.
+        if !self.handle.0.is_null() {
+            // SAFETY: `self.handle.0` is a live Job Object owned by `self`.
             unsafe {
-                let _ = TerminateJobObject(self.handle, 1);
+                let _ = TerminateJobObject(self.handle.0, 1);
             }
-        }
-    }
-}
-
-impl Drop for ProcessJob {
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            // SAFETY: `self.handle` is owned exclusively by `self` and closed once on drop.
-            unsafe {
-                CloseHandle(self.handle);
-            }
-            self.handle = null_mut();
         }
     }
 }
@@ -328,7 +613,7 @@ impl ScHandle {
             }
             return Err(format!(
                 "OpenServiceW: {}",
-                std::io::Error::from_raw_os_error(code as i32)
+                io::Error::from_raw_os_error(code as i32)
             ));
         }
         Ok(Some(Self(h)))
@@ -392,7 +677,7 @@ fn stop_service_handle(svc: &ScHandle) -> Result<(), String> {
         }
         return Err(format!(
             "ControlService(STOP): {}",
-            std::io::Error::from_raw_os_error(code as i32)
+            io::Error::from_raw_os_error(code as i32)
         ));
     }
     wait_for_service_state(svc, SERVICE_STOPPED, Duration::from_secs(15))
@@ -490,7 +775,7 @@ fn start_service_handle(svc: &ScHandle) -> Result<(), String> {
         if code != ERROR_SERVICE_ALREADY_RUNNING {
             return Err(format!(
                 "StartServiceW: {}",
-                std::io::Error::from_raw_os_error(code as i32)
+                io::Error::from_raw_os_error(code as i32)
             ));
         }
     }
@@ -539,7 +824,7 @@ pub fn delete_existing_service() -> Result<(), String> {
 }
 
 /// Connects this process to the Windows Service Control Manager and runs `entry` with a shutdown
-/// watch channel triggered on `SERVICE_CONTROL_STOP` or `SERVICE_CONTROL_SHUTDOWN`.
+/// signal triggered on `SERVICE_CONTROL_STOP` or `SERVICE_CONTROL_SHUTDOWN`.
 pub fn run_service_dispatcher(entry: ServiceEntryFn) -> Result<(), String> {
     let _ = SERVICE_ENTRY.set(entry);
     let mut name = to_wide(SERVICE_NAME);
@@ -603,11 +888,11 @@ unsafe extern "system" fn service_ctrl_handler(
             if raw != 0 {
                 report_service_status(raw as SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING, 0, 5000);
             }
-            if let Some(lock) = SERVICE_STOP_TX.get()
+            if let Some(lock) = SERVICE_STOP.get()
                 && let Ok(guard) = lock.lock()
-                && let Some(tx) = guard.as_ref()
+                && let Some(stop) = guard.as_ref()
             {
-                let _ = tx.send(true);
+                stop.signal();
             }
             NO_ERROR
         }
@@ -628,15 +913,19 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     SERVICE_STATUS_HANDLE_RAW.store(handle as usize, Ordering::Release);
     report_service_status(handle, SERVICE_START_PENDING, 0, 3000);
 
-    let (stop_tx, stop_rx) = watch::channel(false);
-    let slot = SERVICE_STOP_TX.get_or_init(|| Mutex::new(None));
+    let Ok(stop) = EventSignal::new() else {
+        SERVICE_STATUS_HANDLE_RAW.store(0, Ordering::Release);
+        report_service_status(handle, SERVICE_STOPPED, 1, 0);
+        return;
+    };
+    let slot = SERVICE_STOP.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = slot.lock() {
-        *guard = Some(stop_tx);
+        *guard = Some(stop.clone());
     }
 
     report_service_status(handle, SERVICE_RUNNING, 0, 0);
     if let Some(entry) = SERVICE_ENTRY.get() {
-        entry(stop_rx);
+        entry(stop);
     }
 
     if let Ok(mut guard) = slot.lock() {

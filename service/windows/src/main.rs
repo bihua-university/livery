@@ -56,13 +56,6 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
     None
 }
 
-fn service_entry(stop_rx: tokio::sync::watch::Receiver<bool>) {
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(_) => return,
-    };
-    let _ = rt.block_on(server::run_pipe_server(PIPE_NAME, stop_rx));
+fn service_entry(stop: win32::EventSignal) {
+    let _ = server::run_pipe_server(PIPE_NAME, stop);
 }
