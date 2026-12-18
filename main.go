@@ -90,7 +90,12 @@ func main() {
 		mygo.App.SetLocale("zh-Hans")
 	}
 
-	mygo.Use(updater.Plugin)
+	// Call updater.Plugin.Setup directly instead of mygo.Use to avoid linking
+	// mygo.bind (reflect.Value.Method), which disables Go linker method DCE.
+	// updater.Plugin has a nil Service and only initializes state in Setup.
+	if err := updater.Plugin.Setup(); err != nil {
+		log.Fatalf("init updater plugin: %v", err)
+	}
 	controller.SetAppUpdateHooks(app.AppUpdateHooks{
 		State: func() app.AppUpdateState {
 			return app.AppUpdateState{
