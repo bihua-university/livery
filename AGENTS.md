@@ -28,6 +28,8 @@ Guidance for coding agents working in **Livery** (`github.com/bihua-university/l
 
 Note: `automation_e2e.go` (`//go:build e2e`) enables `github.com/egoist/mygo/plugins/automation` exclusively for `-tags e2e` test builds and is excluded from normal/release builds. E2E launches accept `LIVERY_DATA_DIR` and `MYGO_AUTOMATION` for isolated UI testing.
 
+On Windows, E2E launches automatically run inside an isolated hidden Win32 desktop (`e2e_desktop_windows.go`) so test windows never appear on or steal focus from the primary screen.
+
 On a Linux desktop, run E2E off-screen so test windows neither disturb the user nor lose focus to them (MyGo treats a blurred, occluded window as hidden, and Livery then releases its live data). GTK must be kept off the session's Wayland socket explicitly:
 ```sh
 rt=$(mktemp -d); chmod 700 "$rt"

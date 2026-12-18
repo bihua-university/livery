@@ -124,7 +124,8 @@ func (n autoNode) hasAction(act string) bool {
 type e2eHarness struct {
 	t       *testing.T
 	dataDir string
-	cmd     *exec.Cmd
+	desktop *e2eDesktop
+	proc    *e2eProcess
 	conn    net.Conn
 	reader  *bufio.Reader
 	nextID  atomic.Int64
@@ -160,27 +161,34 @@ func launchE2EApp(t *testing.T, settings model.AppSettings, args ...string) *e2e
 		t.Fatalf("write settings.json: %v", err)
 	}
 
-	cmd := exec.Command(binPath, args...)
-	cmd.Env = append(os.Environ(),
+	desktop, err := newE2EDesktop()
+	if err != nil {
+		t.Fatalf("create isolated E2E desktop: %v", err)
+	}
+	t.Cleanup(func() { _ = desktop.Close() })
+
+	env := append(os.Environ(),
 		"LIVERY_DATA_DIR="+dataDir,
 		"MYGO_AUTOMATION="+sockPath,
 	)
-	if err := cmd.Start(); err != nil {
+	proc, err := startE2EProcess(desktop, binPath, env, args...)
+	if err != nil {
 		t.Fatalf("start livery e2e binary: %v", err)
 	}
 
 	h := &e2eHarness{
 		t:       t,
 		dataDir: dataDir,
-		cmd:     cmd,
+		desktop: desktop,
+		proc:    proc,
 	}
 	t.Cleanup(func() {
 		if h.conn != nil {
 			_ = h.conn.Close()
 		}
-		if h.cmd != nil && h.cmd.Process != nil {
-			_ = h.cmd.Process.Kill()
-			_, _ = h.cmd.Process.Wait()
+		if h.proc != nil {
+			_ = h.proc.Kill()
+			_ = h.proc.Wait()
 		}
 	})
 
@@ -715,13 +723,13 @@ func TestE2ENavigationStoppedStateAndQuit(t *testing.T) {
 	// Verify closing window in close_action=quit cleanly exits the process.
 	_, _ = h.call("act", map[string]any{"window": h.winID, "key": "win-close", "action": "press"})
 	done := make(chan error, 1)
-	go func() { done <- h.cmd.Wait() }()
+	go func() { done <- h.proc.Wait() }()
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("expected clean app exit on close, got: %v", err)
 		}
-		h.cmd = nil // already waited
+		h.proc = nil // already waited
 	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for app to exit after pressing win-close")
 	}
@@ -751,10 +759,8 @@ func TestE2EClashSubscriptionLaunches(t *testing.T) {
 	h.waitUntil(5*time.Second, "cold launch subscription", func(nodes []autoNode) bool { return hasNodeText(nodes, "冷启动订阅") })
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, h.cmd.Path, link("冷启动订阅"), link("运行中订阅"))
-	cmd.Env = h.cmd.Env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("forward launch: %v: %s", err, out)
+	if err := runE2EProcess(ctx, h.desktop, h.proc.path, h.proc.env, link("冷启动订阅"), link("运行中订阅")); err != nil {
+		t.Fatalf("forward launch: %v", err)
 	}
 	h.waitUntil(5*time.Second, "forwarded subscription", func(nodes []autoNode) bool { return hasNodeText(nodes, "运行中订阅") })
 	if downloads.Load() != 2 {
