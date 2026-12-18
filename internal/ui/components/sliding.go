@@ -21,17 +21,39 @@ type NavItem struct {
 // active returns the chosen item's ID, following the App's state, and onSelect runs as the
 // user chooses another.
 func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active func() string, onSelect func(id string)) {
-	pill := newSlidingPill(s.Of(
-		s.Radius(theme.RadiusLG),
-		s.Background(p.NavActive),
-		s.BorderWidth(1),
-		s.BorderColor(p.Border),
-	))
-	ui.Column().Key("sliding-nav").Style(s.Grow(1), s.Gap(2)).Children(func() {
+	const (
+		itemHeight float32 = 34
+		itemGap    float32 = 2
+	)
+	activeIndex := func() int {
+		id := active()
+		for i, item := range items {
+			if item.ID == id {
+				return i
+			}
+		}
+		return -1
+	}
+	ui.Column().Key("sliding-nav").Style(s.Grow(1), s.Gap(itemGap)).Children(func() {
+		// Paint the active pill as a sibling before all nav buttons so its opaque
+		// background never covers earlier tabs while gliding downward.
+		ui.Show(func() bool { return activeIndex() >= 0 }, func() {
+			ui.Box().Key("sliding-nav-pill").Style(
+				s.Position(s.Absolute),
+				s.Left(0), s.Right(0),
+				s.Height(itemHeight),
+				s.Top(func() float32 { return float32(max(activeIndex(), 0)) * (itemHeight + itemGap) }),
+				s.Radius(theme.RadiusLG),
+				s.Background(p.NavActive),
+				s.BorderWidth(1),
+				s.BorderColor(p.Border),
+				ui.Animate(&ui.Transition{Animation: ui.Snappy, Position: true}),
+			)
+		})
 		for _, item := range items {
 			on := func() bool { return active() == item.ID }
 			ui.ButtonBase().Key("nav-"+item.ID).Style(
-				s.Height(34),
+				s.Height(itemHeight),
 				s.Padding(0, 8),
 				s.Gap(8),
 				s.Radius(theme.RadiusLG),
@@ -45,9 +67,6 @@ func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active fun
 					return s.Hover(s.Background(p.Hover))
 				}),
 			).Label(item.Label).OnClick(func() { onSelect(item.ID) }).Children(func() {
-				ui.Show(on, func() {
-					ui.Box().Style(pill)
-				})
 				ui.Icon(item.Icon).Style(s.FontSize(16))
 				ui.Text(item.Label).Style(s.FontSize(ts.Base), s.Grow(1), s.SingleLine(true))
 				if item.Badge != nil {
