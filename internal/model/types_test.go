@@ -17,8 +17,7 @@ func TestAppSettingsWithDefaults(t *testing.T) {
 	def := DefaultSettings()
 
 	got := (AppSettings{}).WithDefaults()
-	if got.CoreType != CoreMihomo ||
-		got.ClashAPIHost != DefaultClashAPIHost ||
+	if got.ClashAPIHost != DefaultClashAPIHost ||
 		got.ClashAPIPort != DefaultClashAPIPort ||
 		got.MixedPort != DefaultMixedPort ||
 		got.DelayTestURL != DefaultDelayTestURL ||
@@ -41,7 +40,6 @@ func TestAppSettingsWithDefaults(t *testing.T) {
 	}
 
 	custom := AppSettings{
-		CoreType:           "singbox",
 		ClashAPIHost:       "0.0.0.0",
 		ClashAPIPort:       19090,
 		MixedPort:          17890,
@@ -62,7 +60,7 @@ func TestAppSettingsWithDefaults(t *testing.T) {
 		ASNURL:             "https://mirror.example/asn",
 		SystemProxyBypass:  "localhost;*.internal",
 	}.WithDefaults()
-	if custom.CoreType != CoreSingBox || custom.UIFontSize != 16 || custom.SystemProxyBypass != "localhost;*.internal" || custom.ClashAPIPort != 19090 {
+	if custom.UIFontSize != 16 || custom.SystemProxyBypass != "localhost;*.internal" || custom.ClashAPIPort != 19090 {
 		t.Fatalf("WithDefaults overwrote valid custom values: %+v", custom)
 	}
 
@@ -80,25 +78,38 @@ func TestAppSettingsWithDefaults(t *testing.T) {
 		outOfRange.TUNMTU != DefaultTUNMTU ||
 		outOfRange.UIFontSize != def.UIFontSize ||
 		outOfRange.GeoUpdateIntervalH != def.GeoUpdateIntervalH ||
-		outOfRange.GeoSource != GeoSourceCN {
+		outOfRange.DownloadSource != DownloadSourceCN {
 		t.Fatalf("WithDefaults did not reset invalid values: %+v", outOfRange)
 	}
 }
 
 func TestResolveGeoURLsMirrorsAndFallback(t *testing.T) {
-	cn := ResolveGeoURLs(GeoSourceCN, DefaultMMDBURL)
+	cn := ResolveGeoURLs(DownloadSourceCN, DefaultMMDBURL)
 	if len(cn) != 2 || cn[0] != "https://cdn.jsdmirror.com/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb" || cn[1] != DefaultMMDBURL {
 		t.Fatalf("unexpected CN mirror chain: %+v", cn)
 	}
 
-	direct := ResolveGeoURLs(GeoSourceGitHub, DefaultMMDBURL)
+	direct := ResolveGeoURLs(DownloadSourceGitHub, DefaultMMDBURL)
 	if len(direct) != 1 || direct[0] != DefaultMMDBURL {
 		t.Fatalf("unexpected GitHub direct chain: %+v", direct)
 	}
 
 	custom := "https://mirror.example.com/geoip.metadb"
-	gotCustom := ResolveGeoURLs(GeoSourceCN, custom)
+	gotCustom := ResolveGeoURLs(DownloadSourceCN, custom)
 	if len(gotCustom) != 1 || gotCustom[0] != custom {
 		t.Fatalf("custom non-GitHub URL should remain unchanged, got %+v", gotCustom)
+	}
+}
+
+func TestResolveGitHubReleaseCandidates(t *testing.T) {
+	api := "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
+	cn := ResolveGitHubReleaseCandidates(DownloadSourceCN, api)
+	if len(cn) < 2 || !cn[0].Mirror || cn[len(cn)-1].Mirror || cn[len(cn)-1].URL != api {
+		t.Fatalf("unexpected CN release candidate chain: %+v", cn)
+	}
+
+	direct := ResolveGitHubReleaseCandidates(DownloadSourceGitHub, api)
+	if len(direct) != 1 || direct[0].Mirror || direct[0].URL != api {
+		t.Fatalf("unexpected GitHub direct release chain: %+v", direct)
 	}
 }

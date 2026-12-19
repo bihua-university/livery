@@ -2,15 +2,20 @@ package profile
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/bihua-university/livery/internal/model"
 )
 
 type parsedBaseURI struct {
 	host     string
 	port     int
-	tag      string
+	name     string
 	username string
 	password string
 	query    url.Values
@@ -27,9 +32,9 @@ func parseBaseURI(raw string) (parsedBaseURI, bool) {
 		port = 443
 	}
 	q := u.Query()
-	tag := u.Fragment
-	if tag == "" {
-		tag = u.Hostname()
+	name := u.Fragment
+	if name == "" {
+		name = u.Hostname()
 	}
 	var alpn []string
 	if a := q.Get("alpn"); a != "" {
@@ -39,7 +44,7 @@ func parseBaseURI(raw string) (parsedBaseURI, bool) {
 	return parsedBaseURI{
 		host:     u.Hostname(),
 		port:     port,
-		tag:      tag,
+		name:     name,
 		username: u.User.Username(),
 		password: pw,
 		query:    q,
@@ -47,25 +52,87 @@ func parseBaseURI(raw string) (parsedBaseURI, bool) {
 	}, true
 }
 
-func buildQueryTransport(q url.Values) map[string]any {
+func applyMihomoQueryTransport(p map[string]any, q url.Values) {
 	switch strings.ToLower(q.Get("type")) {
 	case "ws":
-		tr := map[string]any{"type": "ws"}
-		if p := q.Get("path"); p != "" {
-			tr["path"] = p
+		p["network"] = "ws"
+		wsOpts := map[string]any{}
+		if path := q.Get("path"); path != "" {
+			wsOpts["path"] = path
 		}
-		if h := q.Get("host"); h != "" {
-			tr["headers"] = map[string]any{"Host": h}
+		if host := q.Get("host"); host != "" {
+			wsOpts["headers"] = map[string]any{"Host": host}
 		}
-		return tr
+		if len(wsOpts) > 0 {
+			p["ws-opts"] = wsOpts
+		}
 	case "grpc":
-		tr := map[string]any{"type": "grpc"}
+		p["network"] = "grpc"
 		if sn := q.Get("serviceName"); sn != "" {
-			tr["service_name"] = sn
+			p["grpc-opts"] = map[string]any{"grpc-service-name": sn}
 		}
-		return tr
 	}
-	return nil
+}
+
+func convertURIListToMihomo(text string) ([]byte, error) {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	var proxies []map[string]any
+	var proxyNames []string
+	used := map[string]bool{"DIRECT": true, "REJECT": true, "Proxy": true, "Auto": true}
+
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		proxy, ok := parseShareURI(line)
+		if !ok {
+			continue
+		}
+		name := uniqueTag(strVal(proxy["name"]), used)
+		proxy["name"] = name
+		used[name] = true
+		proxies = append(proxies, proxy)
+		proxyNames = append(proxyNames, name)
+	}
+	if len(proxies) == 0 {
+		return nil, errors.New("no valid proxy share URIs found")
+	}
+
+	proxyGroupMembers := append([]string{"Auto"}, append(proxyNames, "DIRECT")...)
+	doc := map[string]any{
+		"mixed-port": model.DefaultMixedPort,
+		"allow-lan":  false,
+		"mode":       "rule",
+		"log-level":  "info",
+		"dns":        defaultMihomoDNSMap(),
+		"proxies":    proxies,
+		"proxy-groups": []map[string]any{
+			{
+				"name":    "Proxy",
+				"type":    "select",
+				"proxies": proxyGroupMembers,
+			},
+			{
+				"name":     "Auto",
+				"type":     "url-test",
+				"proxies":  proxyNames,
+				"url":      model.DefaultDelayTestURL,
+				"interval": 180,
+			},
+		},
+		"rules": []string{
+			"DOMAIN-SUFFIX,ts.net,DIRECT",
+			"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+			"IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve",
+			"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+			"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+			"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+			"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+			"MATCH,Proxy",
+		},
+	}
+	return yaml.Marshal(doc)
 }
 
 func parseShareURI(raw string) (map[string]any, bool) {
@@ -114,45 +181,56 @@ func parseVMessURI(payload string) (map[string]any, bool) {
 	if port <= 0 {
 		return nil, false
 	}
-	tag := v.PS
-	if tag == "" {
-		tag = v.Add
+	name := v.PS
+	if name == "" {
+		name = v.Add
 	}
-	scy := v.Scy
-	if scy == "" {
-		scy = "auto"
+	cipher := v.Scy
+	if cipher == "" {
+		cipher = "auto"
 	}
-	ob := map[string]any{
-		"type":        "vmess",
-		"tag":         tag,
-		"server":      v.Add,
-		"server_port": port,
-		"uuid":        v.ID,
-		"security":    scy,
-	}
-	if aid := intVal(v.Aid); aid > 0 {
-		ob["alter_id"] = aid
+	p := map[string]any{
+		"name":    name,
+		"type":    "vmess",
+		"server":  v.Add,
+		"port":    port,
+		"uuid":    v.ID,
+		"alterId": intVal(v.Aid),
+		"cipher":  cipher,
+		"udp":     true,
 	}
 	if strings.EqualFold(v.TLS, "tls") {
-		ob["tls"] = buildSingBoxTLS(v.SNI, v.Host, false, nil, v.Fp, nil)
+		p["tls"] = true
+		sni := v.SNI
+		if sni == "" {
+			sni = v.Host
+		}
+		if sni != "" {
+			p["servername"] = sni
+		}
+		if v.Fp != "" {
+			p["client-fingerprint"] = v.Fp
+		}
 	}
 	if strings.EqualFold(v.Net, "ws") {
-		tr := map[string]any{"type": "ws"}
+		p["network"] = "ws"
+		wsOpts := map[string]any{}
 		if v.Path != "" {
-			tr["path"] = v.Path
+			wsOpts["path"] = v.Path
 		}
 		if v.Host != "" {
-			tr["headers"] = map[string]any{"Host": v.Host}
+			wsOpts["headers"] = map[string]any{"Host": v.Host}
 		}
-		ob["transport"] = tr
+		if len(wsOpts) > 0 {
+			p["ws-opts"] = wsOpts
+		}
 	} else if strings.EqualFold(v.Net, "grpc") {
-		tr := map[string]any{"type": "grpc"}
+		p["network"] = "grpc"
 		if v.Path != "" {
-			tr["service_name"] = v.Path
+			p["grpc-opts"] = map[string]any{"grpc-service-name": v.Path}
 		}
-		ob["transport"] = tr
 	}
-	return ob, true
+	return p, true
 }
 
 func parseVLESSURI(raw string) (map[string]any, bool) {
@@ -160,31 +238,41 @@ func parseVLESSURI(raw string) (map[string]any, bool) {
 	if !ok {
 		return nil, false
 	}
-	ob := map[string]any{
-		"type":        "vless",
-		"tag":         b.tag,
-		"server":      b.host,
-		"server_port": b.port,
-		"uuid":        b.username,
+	p := map[string]any{
+		"name":   b.name,
+		"type":   "vless",
+		"server": b.host,
+		"port":   b.port,
+		"uuid":   b.username,
+		"udp":    true,
 	}
 	if flow := b.query.Get("flow"); flow != "" {
-		ob["flow"] = flow
+		p["flow"] = flow
 	}
 	sec := strings.ToLower(b.query.Get("security"))
 	if sec == "tls" || sec == "reality" {
-		var reality map[string]any
+		p["tls"] = true
+		if sni := b.query.Get("sni"); sni != "" {
+			p["servername"] = sni
+		}
+		if b.query.Get("allowInsecure") == "1" {
+			p["skip-cert-verify"] = true
+		}
+		if len(b.alpn) > 0 {
+			p["alpn"] = b.alpn
+		}
+		if fp := b.query.Get("fp"); fp != "" {
+			p["client-fingerprint"] = fp
+		}
 		if sec == "reality" {
-			reality = map[string]any{
+			p["reality-opts"] = map[string]any{
 				"public-key": b.query.Get("pbk"),
 				"short-id":   b.query.Get("sid"),
 			}
 		}
-		ob["tls"] = buildSingBoxTLS(b.query.Get("sni"), "", b.query.Get("allowInsecure") == "1", b.alpn, b.query.Get("fp"), reality)
 	}
-	if tr := buildQueryTransport(b.query); tr != nil {
-		ob["transport"] = tr
-	}
-	return ob, true
+	applyMihomoQueryTransport(p, b.query)
+	return p, true
 }
 
 func parseTrojanURI(raw string) (map[string]any, bool) {
@@ -192,18 +280,28 @@ func parseTrojanURI(raw string) (map[string]any, bool) {
 	if !ok {
 		return nil, false
 	}
-	ob := map[string]any{
-		"type":        "trojan",
-		"tag":         b.tag,
-		"server":      b.host,
-		"server_port": b.port,
-		"password":    b.username,
-		"tls":         buildSingBoxTLS(b.query.Get("sni"), "", b.query.Get("allowInsecure") == "1", b.alpn, b.query.Get("fp"), nil),
+	p := map[string]any{
+		"name":     b.name,
+		"type":     "trojan",
+		"server":   b.host,
+		"port":     b.port,
+		"password": b.username,
+		"udp":      true,
 	}
-	if tr := buildQueryTransport(b.query); tr != nil {
-		ob["transport"] = tr
+	if sni := b.query.Get("sni"); sni != "" {
+		p["sni"] = sni
 	}
-	return ob, true
+	if b.query.Get("allowInsecure") == "1" {
+		p["skip-cert-verify"] = true
+	}
+	if len(b.alpn) > 0 {
+		p["alpn"] = b.alpn
+	}
+	if fp := b.query.Get("fp"); fp != "" {
+		p["client-fingerprint"] = fp
+	}
+	applyMihomoQueryTransport(p, b.query)
+	return p, true
 }
 
 func parseSSURI(raw string) (map[string]any, bool) {
@@ -211,7 +309,7 @@ func parseSSURI(raw string) (map[string]any, bool) {
 	if err != nil {
 		return nil, false
 	}
-	tag := u.Fragment
+	name := u.Fragment
 	host := u.Hostname()
 	portStr := u.Port()
 	var method, password string
@@ -229,7 +327,7 @@ func parseSSURI(raw string) (map[string]any, bool) {
 		// SIP002 legacy base64(method:password@host:port)
 		body := strings.TrimPrefix(raw, "ss://")
 		if idx := strings.Index(body, "#"); idx >= 0 {
-			tag, _ = url.QueryUnescape(body[idx+1:])
+			name, _ = url.QueryUnescape(body[idx+1:])
 			body = body[:idx]
 		}
 		if dec, ok := decodeBase64Flexible(body); ok {
@@ -246,16 +344,17 @@ func parseSSURI(raw string) (map[string]any, bool) {
 	if host == "" || port <= 0 || method == "" {
 		return nil, false
 	}
-	if tag == "" {
-		tag = host
+	if name == "" {
+		name = host
 	}
 	return map[string]any{
-		"type":        "shadowsocks",
-		"tag":         tag,
-		"server":      host,
-		"server_port": port,
-		"method":      method,
-		"password":    password,
+		"name":     name,
+		"type":     "ss",
+		"server":   host,
+		"port":     port,
+		"cipher":   method,
+		"password": password,
+		"udp":      true,
 	}, true
 }
 
@@ -268,21 +367,27 @@ func parseHysteria2URI(raw string) (map[string]any, bool) {
 	if !ok {
 		return nil, false
 	}
-	ob := map[string]any{
-		"type":        "hysteria2",
-		"tag":         b.tag,
-		"server":      b.host,
-		"server_port": b.port,
-		"password":    b.username,
-		"tls":         buildSingBoxTLS(b.query.Get("sni"), "", b.query.Get("insecure") == "1", nil, "", nil),
+	p := map[string]any{
+		"name":     b.name,
+		"type":     "hysteria2",
+		"server":   b.host,
+		"port":     b.port,
+		"password": b.username,
+		"udp":      true,
+	}
+	if sni := b.query.Get("sni"); sni != "" {
+		p["sni"] = sni
+	}
+	if b.query.Get("insecure") == "1" {
+		p["skip-cert-verify"] = true
 	}
 	if obfs := b.query.Get("obfs"); obfs != "" {
-		ob["obfs"] = map[string]any{
-			"type":     obfs,
-			"password": b.query.Get("obfs-password"),
+		p["obfs"] = obfs
+		if pw := b.query.Get("obfs-password"); pw != "" {
+			p["obfs-password"] = pw
 		}
 	}
-	return ob, true
+	return p, true
 }
 
 func parseTUICURI(raw string) (map[string]any, bool) {
@@ -290,17 +395,26 @@ func parseTUICURI(raw string) (map[string]any, bool) {
 	if !ok {
 		return nil, false
 	}
-	ob := map[string]any{
-		"type":        "tuic",
-		"tag":         b.tag,
-		"server":      b.host,
-		"server_port": b.port,
-		"uuid":        b.username,
-		"password":    b.password,
-		"tls":         buildSingBoxTLS(b.query.Get("sni"), "", b.query.Get("allow_insecure") == "1", b.alpn, "", nil),
+	p := map[string]any{
+		"name":     b.name,
+		"type":     "tuic",
+		"server":   b.host,
+		"port":     b.port,
+		"uuid":     b.username,
+		"password": b.password,
+		"udp":      true,
+	}
+	if sni := b.query.Get("sni"); sni != "" {
+		p["sni"] = sni
+	}
+	if b.query.Get("allow_insecure") == "1" {
+		p["skip-cert-verify"] = true
+	}
+	if len(b.alpn) > 0 {
+		p["alpn"] = b.alpn
 	}
 	if cc := b.query.Get("congestion_control"); cc != "" {
-		ob["congestion_control"] = cc
+		p["congestion-controller"] = cc
 	}
-	return ob, true
+	return p, true
 }

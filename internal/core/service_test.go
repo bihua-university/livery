@@ -81,18 +81,18 @@ func TestManagerDelegatesToCoreServiceWhenRunning(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 	dir := t.TempDir()
-	cfgFile := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgFile, []byte("{}"), 0o644); err != nil {
+	cfgFile := filepath.Join(dir, "runtime.yaml")
+	if err := os.WriteFile(cfgFile, []byte("mixed-port: 7890\n"), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	t.Setenv("LIVERY_TEST_HELPER", "1")
 
 	var (
-		mu       sync.Mutex
-		logs     []model.LogEntry
-		errCh    = make(chan model.CoreInfo, 4)
+		mu    sync.Mutex
+		logs  []model.LogEntry
+		errCh = make(chan model.CoreInfo, 4)
 	)
-	mgr := NewManagerWithConfig(model.CoreSingBox, exe, "", dir, dir, func(info model.CoreInfo) {
+	mgr := NewManagerWithConfig(exe, "", dir, dir, func(info model.CoreInfo) {
 		if info.Status == model.CoreError {
 			select {
 			case errCh <- info:
@@ -109,10 +109,10 @@ func TestManagerDelegatesToCoreServiceWhenRunning(t *testing.T) {
 	fake := &fakeServiceBackend{
 		info: model.ServiceInfo{
 			State:           model.ServiceRunning,
-			Version:         "0.1.4",
+			Version:         "0.2.0",
 			ProtocolVersion: ServiceProtocolVersion,
 		},
-		logLines: []string{"INFO[0000] service-managed sing-box started"},
+		logLines: []string{"INFO[0000] service-managed mihomo started"},
 		memBytes: 12 * 1024 * 1024,
 	}
 	mgr.SetServiceBackend(fake)
@@ -124,7 +124,7 @@ func TestManagerDelegatesToCoreServiceWhenRunning(t *testing.T) {
 	if info.Status != model.CoreRunning || !info.ManagedByService || info.PID != 4242 {
 		t.Fatalf("unexpected CoreInfo after service start: %+v", info)
 	}
-	if fake.lastReq.ConfigPath != cfgFile || fake.lastReq.CoreType != model.CoreSingBox {
+	if fake.lastReq.ConfigPath != cfgFile {
 		t.Fatalf("unexpected service start request: %+v", fake.lastReq)
 	}
 	if gotMem := mgr.CoreServiceMemory(context.Background()); gotMem != 12*1024*1024 {
@@ -159,7 +159,7 @@ func TestManagerDelegatesToCoreServiceWhenRunning(t *testing.T) {
 	defer mu.Unlock()
 	foundLog := false
 	for _, entry := range logs {
-		if strings.Contains(entry.Message, "service-managed sing-box started") {
+		if strings.Contains(entry.Message, "service-managed mihomo started") {
 			foundLog = true
 			break
 		}

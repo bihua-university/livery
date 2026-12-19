@@ -2,7 +2,6 @@ package profile
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -53,21 +52,6 @@ func TestConnectionRulesUseAvailableOutbounds(t *testing.T) {
 	}
 	if got := string(clash); !strings.Contains(got, "DOMAIN,localgroup.example,LocalGroup") || strings.Contains(got, "othergroup.example") {
 		t.Fatalf("unexpected Mihomo rules: %s", clash)
-	}
-	for _, outbounds := range []string{`[{"type":"direct","tag":"local-direct"}]`, `[]`} {
-		data, err := Compile([]byte(`{"outbounds":`+outbounds+`}`), model.Profile{}, s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var cfg map[string]any
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			t.Fatal(err)
-		}
-		rules := cfg["route"].(map[string]any)["rules"].([]any)
-		direct := rules[0].(map[string]any)
-		if tag := findSingBoxDirectTag(cfg); tag == "" || direct["outbound"] != tag || strings.Contains(string(data), "othergroup.example") {
-			t.Fatalf("unexpected sing-box routing: %s", data)
-		}
 	}
 }
 
@@ -124,128 +108,11 @@ func TestParseClashInstallURL(t *testing.T) {
 	}
 }
 
-func TestSingBoxProxyURLUsesProfileInbound(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "runtime.json")
-	for _, tc := range []struct{ raw, want string }{
-		{`{"inbounds":[{"type":"tun"}]}`, ""},
-		{`{"inbounds":[{"type":"tun"},{"type":"socks","listen":"::","listen_port":11999}]}`, "socks5://[::1]:11999"},
-		{`{"inbounds":[{"type":"mixed","listen_port":12000,"users":[{"username":"test","password":"fixture"}]}]}`, "http://test:fixture@127.0.0.1:12000"},
-	} {
-		if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		got, err := SingBoxProxyURL(path)
-		if tc.want == "" {
-			if err == nil {
-				t.Fatal("used unrelated inbound for TUN-only profile")
-			}
-		} else if err != nil || got.String() != tc.want {
-			t.Fatalf("got %v, %v; want %s", got, err, tc.want)
-		}
-	}
-}
-
-func TestCompileInjectsClashAPITUNAndCustomRules(t *testing.T) {
-	settings := model.DefaultSettings()
-	settings.MixedPort = 17890
-	settings.AllowLAN = true
-	settings.ClashAPIPort = 19090
-	settings.ClashAPISecret = "topsecret"
-	settings.TUNEnabled = true
-	settings.ProxyMode = model.ModeGlobal
-	settings.CustomRules = []model.CustomRule{
-		{ID: "r1", Enabled: true, MatchType: "domain_suffix", Pattern: "example.com", Outbound: "direct", Prepend: true},
-		{ID: "r2", Enabled: true, MatchType: "ip_cidr", Pattern: "8.8.8.8/32", Outbound: "block", Prepend: false},
-	}
-
-	prof := model.Profile{
-		Override: model.ProfileOverride{
-			OverrideInbounds: true,
-			InjectClashAPI:   true,
-			OverrideLog:      true,
-		},
-	}
-
-	compiled, err := Compile([]byte(defaultStarterConfig), prof, settings)
-	if err != nil {
-		t.Fatalf("Compile: %v", err)
-	}
-
-	var parsed map[string]any
-	if err := json.Unmarshal(compiled, &parsed); err != nil {
-		t.Fatalf("Unmarshal compiled: %v", err)
-	}
-
-	inbounds := parsed["inbounds"].([]any)
-	if len(inbounds) != 2 {
-		t.Fatalf("expected 2 inbounds (mixed + tun), got %d", len(inbounds))
-	}
-	mixed := inbounds[0].(map[string]any)
-	if mixed["listen"] != "0.0.0.0" || int(mixed["listen_port"].(float64)) != 17890 {
-		t.Fatalf("unexpected mixed inbound: %+v", mixed)
-	}
-
-	exp := parsed["experimental"].(map[string]any)
-	clash := exp["clash_api"].(map[string]any)
-	if clash["external_controller"] != "127.0.0.1:19090" || clash["secret"] != "topsecret" {
-		t.Fatalf("unexpected clash_api: %+v", clash)
-	}
-
-	rules := ParseRulesFromConfig(compiled)
-	if len(rules) < 4 {
-		t.Fatalf("expected parsed rules >= 4, got %d", len(rules))
-	}
-	if rules[0].Type != "domain_suffix" || rules[0].Payload != "example.com" || rules[0].Proxy != "direct" {
-		t.Fatalf("expected prepended custom rule first, got %+v", rules[0])
-	}
-}
-
-func TestMigrateLegacyDNSFormat(t *testing.T) {
-	legacy := `{
-	  "dns": {
-	    "servers": [
-	      { "tag": "dns-direct", "address": "223.5.5.5", "detour": "direct" },
-	      { "tag": "dns-remote", "address": "https://1.1.1.1/dns-query", "detour": "proxy" }
-	    ],
-	    "rules": [
-	      { "outbound": "any", "server": "dns-direct" }
-	    ]
-	  },
-	  "outbounds": [ { "type": "direct", "tag": "direct" } ],
-	  "route": { "final": "direct" }
-	}`
-	compiled, err := Compile([]byte(legacy), model.Profile{}, model.DefaultSettings())
-	if err != nil {
-		t.Fatalf("Compile legacy: %v", err)
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal(compiled, &parsed); err != nil {
-		t.Fatalf("Unmarshal: %v", err)
-	}
-	dnsObj := parsed["dns"].(map[string]any)
-	servers := dnsObj["servers"].([]any)
-	if len(servers) != 2 {
-		t.Fatalf("expected 2 migrated DNS servers, got %d", len(servers))
-	}
-	s0 := servers[0].(map[string]any)
-	s1 := servers[1].(map[string]any)
-	if s0["type"] != "udp" || s0["server"] != "223.5.5.5" {
-		t.Fatalf("unexpected migrated server 0: %+v", s0)
-	}
-	if s1["type"] != "https" || s1["server"] != "1.1.1.1" || s1["path"] != "/dns-query" {
-		t.Fatalf("unexpected migrated server 1: %+v", s1)
-	}
-	routeObj := parsed["route"].(map[string]any)
-	if routeObj["default_domain_resolver"] != "dns-direct" {
-		t.Fatalf("expected default_domain_resolver=dns-direct, got %v", routeObj["default_domain_resolver"])
-	}
-}
-
 func TestManagerRemoteImportAndPersistence(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Subscription-Userinfo", "upload=1024; download=2048; total=10240; expire=1893456000")
-		w.Header().Set("Content-Disposition", `attachment; filename="MySub.json"`)
-		_, _ = w.Write([]byte(defaultStarterConfig))
+		w.Header().Set("Content-Disposition", `attachment; filename="MySub.yaml"`)
+		_, _ = w.Write([]byte(defaultMihomoStarterConfig))
 	}))
 	defer srv.Close()
 
@@ -277,14 +144,8 @@ func TestManagerRemoteImportAndPersistence(t *testing.T) {
 	}
 }
 
-func TestDefaultCoreTypeIsMihomo(t *testing.T) {
-	def := model.DefaultSettings()
-	if def.CoreType != model.CoreMihomo {
-		t.Fatalf("expected default core type mihomo, got %q", def.CoreType)
-	}
-
+func TestDefaultRuntimeAndStarterProfileAreMihomoYAML(t *testing.T) {
 	dir := t.TempDir()
-	// Simulate legacy settings.json without core_type
 	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"mixed_port": 7890}`), 0o644); err != nil {
 		t.Fatalf("write legacy settings: %v", err)
 	}
@@ -292,11 +153,8 @@ func TestDefaultCoreTypeIsMihomo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	if mgr.Settings().CoreType != model.CoreMihomo {
-		t.Fatalf("expected legacy settings to default to mihomo, got %q", mgr.Settings().CoreType)
-	}
 	if !strings.HasSuffix(mgr.RuntimeConfigPath(), "runtime.yaml") {
-		t.Fatalf("expected runtime.yaml in mihomo mode, got %q", mgr.RuntimeConfigPath())
+		t.Fatalf("expected runtime.yaml, got %q", mgr.RuntimeConfigPath())
 	}
 	profs := mgr.Profiles()
 	if len(profs) != 1 || filepath.Ext(profs[0].FileName) != ".yaml" {
@@ -306,7 +164,6 @@ func TestDefaultCoreTypeIsMihomo(t *testing.T) {
 
 func TestCompileMihomoInjectsControllerTUNAndRules(t *testing.T) {
 	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreMihomo
 	settings.MixedPort = 17890
 	settings.AllowLAN = true
 	settings.ClashAPIPort = 19090
@@ -339,9 +196,9 @@ rules:
 		},
 	}
 
-	compiled, err := CompileForCore([]byte(raw), prof, settings)
+	compiled, err := CompileMihomo([]byte(raw), prof, settings)
 	if err != nil {
-		t.Fatalf("CompileForCore: %v", err)
+		t.Fatalf("CompileMihomo: %v", err)
 	}
 
 	var parsed map[string]any
@@ -399,48 +256,8 @@ rules:
 	}
 }
 
-func TestCompileForCoreCrossModeSwitching(t *testing.T) {
-	clashYAML := `proxies:
-  - name: HK-SS
-    type: ss
-    server: 1.2.3.4
-    port: 8388
-    cipher: aes-256-gcm
-    password: pass
-proxy-groups:
-  - name: Proxy
-    type: select
-    proxies:
-      - HK-SS
-rules:
-  - MATCH,Proxy
-`
-	sbSettings := model.DefaultSettings()
-	sbSettings.CoreType = model.CoreSingBox
-	sbOut, err := CompileForCore([]byte(clashYAML), model.Profile{Override: model.ProfileOverride{OverrideInbounds: true, InjectClashAPI: true}}, sbSettings)
-	if err != nil {
-		t.Fatalf("CompileForCore YAML -> sing-box: %v", err)
-	}
-	var sbParsed map[string]any
-	if err := json.Unmarshal(sbOut, &sbParsed); err != nil {
-		t.Fatalf("expected valid sing-box JSON: %v", err)
-	}
-
-	mhSettings := model.DefaultSettings()
-	mhSettings.CoreType = model.CoreMihomo
-	mhOut, err := CompileForCore([]byte(defaultStarterConfig), model.Profile{Override: model.ProfileOverride{OverrideInbounds: true, InjectClashAPI: true}}, mhSettings)
-	if err != nil {
-		t.Fatalf("CompileForCore sing-box -> mihomo: %v", err)
-	}
-	var mhParsed map[string]any
-	if err := yaml.Unmarshal(mhOut, &mhParsed); err != nil {
-		t.Fatalf("expected valid mihomo YAML: %v", err)
-	}
-}
-
 func TestCompileMihomoInjectsGeoSettings(t *testing.T) {
 	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreMihomo
 	settings.GeoDataMode = true
 	settings.GeoAutoUpdate = true
 	settings.GeoUpdateIntervalH = 12
@@ -449,9 +266,9 @@ func TestCompileMihomoInjectsGeoSettings(t *testing.T) {
 	settings.MMDBURL = "https://mirror.example.com/geoip.metadb"
 	settings.ASNURL = "https://mirror.example.com/GeoLite2-ASN.mmdb"
 
-	compiled, err := CompileForCore([]byte(defaultMihomoStarterConfig), model.Profile{}, settings)
+	compiled, err := CompileMihomo([]byte(defaultMihomoStarterConfig), model.Profile{}, settings)
 	if err != nil {
-		t.Fatalf("CompileForCore: %v", err)
+		t.Fatalf("CompileMihomo: %v", err)
 	}
 	var parsed map[string]any
 	if err := yaml.Unmarshal(compiled, &parsed); err != nil {
@@ -468,12 +285,11 @@ func TestCompileMihomoInjectsGeoSettings(t *testing.T) {
 		t.Fatalf("unexpected geox-url: %+v", geox)
 	}
 
-	// Default GitHub URLs are rewritten to the selected China mirror, while GeoSourceGitHub keeps them direct.
+	// Default GitHub URLs are rewritten to the selected China mirror, while DownloadSourceGitHub keeps them direct.
 	cnSettings := model.DefaultSettings()
-	cnSettings.CoreType = model.CoreMihomo
-	cnCompiled, err := CompileForCore([]byte(defaultMihomoStarterConfig), model.Profile{}, cnSettings)
+	cnCompiled, err := CompileMihomo([]byte(defaultMihomoStarterConfig), model.Profile{}, cnSettings)
 	if err != nil {
-		t.Fatalf("CompileForCore(CN): %v", err)
+		t.Fatalf("CompileMihomo(CN): %v", err)
 	}
 	var cnParsed map[string]any
 	if err := yaml.Unmarshal(cnCompiled, &cnParsed); err != nil {
@@ -486,11 +302,10 @@ func TestCompileMihomoInjectsGeoSettings(t *testing.T) {
 	}
 
 	ghSettings := model.DefaultSettings()
-	ghSettings.CoreType = model.CoreMihomo
-	ghSettings.GeoSource = model.GeoSourceGitHub
-	ghCompiled, err := CompileForCore([]byte(defaultMihomoStarterConfig), model.Profile{}, ghSettings)
+	ghSettings.DownloadSource = model.DownloadSourceGitHub
+	ghCompiled, err := CompileMihomo([]byte(defaultMihomoStarterConfig), model.Profile{}, ghSettings)
 	if err != nil {
-		t.Fatalf("CompileForCore(GitHub): %v", err)
+		t.Fatalf("CompileMihomo(GitHub): %v", err)
 	}
 	var ghParsed map[string]any
 	if err := yaml.Unmarshal(ghCompiled, &ghParsed); err != nil {
@@ -504,12 +319,11 @@ func TestCompileMihomoInjectsGeoSettings(t *testing.T) {
 
 func TestCompileMihomoNoDuplicateTailscaleRulesAndLegacyBypass(t *testing.T) {
 	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreMihomo
 	settings.TUNEnabled = false
 
-	compiled, err := CompileForCore([]byte(defaultMihomoStarterConfig), model.Profile{}, settings)
+	compiled, err := CompileMihomo([]byte(defaultMihomoStarterConfig), model.Profile{}, settings)
 	if err != nil {
-		t.Fatalf("CompileForCore: %v", err)
+		t.Fatalf("CompileMihomo: %v", err)
 	}
 	rules := ParseRulesFromConfig(compiled)
 	tsCount := 0
@@ -564,112 +378,23 @@ func TestLegacySettingsInheritTUNBypassPrivateRouteTrue(t *testing.T) {
 	if !mgr.Settings().TUNBypassPrivateRoute {
 		t.Fatal("expected legacy settings.json without tun_bypass_private_route to inherit true")
 	}
-}
 
-func TestCompileSingBoxTUNAlignmentAndTailscale(t *testing.T) {
-	base := `{
-	  "inbounds": [
-	    {
-	      "type": "tun",
-	      "tag": "tun-in",
-	      "route_exclude_address": ["203.0.113.0/24", "100.64.0.0/10"]
-	    }
-	  ],
-	  "dns": {
-	    "servers": [
-	      { "type": "https", "tag": "dns-remote", "server": "1.1.1.1" }
-	    ],
-	    "rules": []
-	  },
-	  "outbounds": [
-	    { "type": "direct", "tag": "direct-out" }
-	  ],
-	  "route": {
-	    "rules": [
-	      { "protocol": "dns", "action": "hijack-dns" }
-	    ],
-	    "final": "direct-out"
-	  }
-	}`
-
-	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreSingBox
-	settings.TUNEnabled = true
-	settings.TUNBypassPrivateRoute = true
-
-	compiled, err := Compile([]byte(base), model.Profile{}, settings)
+	// Legacy geo_source migrates into unified download_source when download_source is absent.
+	dir2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir2, "settings.json"), []byte(`{"geo_source": "github"}`), 0o644); err != nil {
+		t.Fatalf("write legacy geo_source: %v", err)
+	}
+	mgr2, err := NewManager(dir2)
 	if err != nil {
-		t.Fatalf("Compile(TUNBypassPrivateRoute=true): %v", err)
+		t.Fatalf("NewManager(dir2): %v", err)
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(compiled, &parsed); err != nil {
-		t.Fatalf("Unmarshal: %v", err)
-	}
-	tunIn := findInboundByType(toSlice(parsed["inbounds"]), "tun")
-	if tunIn == nil {
-		t.Fatal("expected tun inbound")
-	}
-	excludes := strSlice(tunIn["route_exclude_address"])
-	for _, want := range []string{"203.0.113.0/24", "10.0.0.0/8", "192.168.0.0/16", "fc00::/7", "100.64.0.0/10", "fd7a:115c:a1e0::/48"} {
-		if !containsStr(excludes, want) {
-			t.Fatalf("expected %q in route_exclude_address, got %v", want, excludes)
-		}
-	}
-	routeObj := parsed["route"].(map[string]any)
-	if routeObj["auto_detect_interface"] != true {
-		t.Fatalf("expected route.auto_detect_interface=true, got %v", routeObj["auto_detect_interface"])
-	}
-	rules := toSlice(routeObj["rules"])
-	if len(rules) < 3 {
-		t.Fatalf("expected hijack-dns + tailscale rules, got %d", len(rules))
-	}
-	if !isSingBoxHijackDNSRule(rules[0]) {
-		t.Fatalf("expected hijack-dns rule to remain before injected Tailscale rules, got %+v", rules[0])
-	}
-
-	dnsObj := parsed["dns"].(map[string]any)
-	var hasLocalServer bool
-	for _, srvRaw := range toSlice(dnsObj["servers"]) {
-		if srv, ok := srvRaw.(map[string]any); ok && srv["type"] == "local" {
-			hasLocalServer = true
-		}
-	}
-	if !hasLocalServer {
-		t.Fatalf("expected local dns server injected for Tailscale MagicDNS, got %+v", dnsObj["servers"])
-	}
-	var hasTSRule bool
-	for _, rRaw := range toSlice(dnsObj["rules"]) {
-		if r, ok := rRaw.(map[string]any); ok && ruleHasStringValue(r["domain_suffix"], "ts.net") {
-			hasTSRule = true
-		}
-	}
-	if !hasTSRule {
-		t.Fatalf("expected ts.net dns rule, got %+v", dnsObj["rules"])
-	}
-
-	// Now verify TUNBypassPrivateRoute = false omits private CIDRs while keeping user & Tailscale excludes.
-	settings.TUNBypassPrivateRoute = false
-	compiledNoPriv, err := Compile([]byte(base), model.Profile{}, settings)
-	if err != nil {
-		t.Fatalf("Compile(TUNBypassPrivateRoute=false): %v", err)
-	}
-	var parsedNoPriv map[string]any
-	if err := json.Unmarshal(compiledNoPriv, &parsedNoPriv); err != nil {
-		t.Fatalf("Unmarshal noPriv: %v", err)
-	}
-	tunNoPriv := findInboundByType(toSlice(parsedNoPriv["inbounds"]), "tun")
-	excludesNoPriv := strSlice(tunNoPriv["route_exclude_address"])
-	if containsStr(excludesNoPriv, "192.168.0.0/16") {
-		t.Fatalf("did not expect private CIDR 192.168.0.0/16 when TUNBypassPrivateRoute=false, got %v", excludesNoPriv)
-	}
-	if !containsStr(excludesNoPriv, "203.0.113.0/24") || !containsStr(excludesNoPriv, "100.64.0.0/10") || !containsStr(excludesNoPriv, "fd7a:115c:a1e0::/48") {
-		t.Fatalf("expected pre-existing and Tailscale excludes preserved, got %v", excludesNoPriv)
+	if mgr2.Settings().DownloadSource != model.DownloadSourceGitHub {
+		t.Fatalf("expected legacy geo_source=github migrated to DownloadSourceGitHub, got %q", mgr2.Settings().DownloadSource)
 	}
 }
 
 func TestCompileMihomoTUNPrivateRouteAndNCSI(t *testing.T) {
 	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreMihomo
 	settings.TUNEnabled = true
 	settings.TUNBypassPrivateRoute = true
 
@@ -757,7 +482,6 @@ func TestCompileMihomoIPv6SyncsDNSAndCarvesFakeIPFromRouteExcludes(t *testing.T)
 	// 1. Enabling IPv6 under TUN + fake-ip injects defaultMihomoFakeIPRange6 (2001:2::1/48),
 	// keeping fc00::/7 intact without blackholing IPv6 Fake-IPs.
 	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreMihomo
 	settings.TUNEnabled = true
 	settings.TUNBypassPrivateRoute = true
 	settings.IPv6 = &on

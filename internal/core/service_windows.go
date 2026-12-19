@@ -56,7 +56,6 @@ type shellExecuteInfoW struct {
 
 type svcRequest struct {
 	Op         string `json:"op"`
-	CoreType   string `json:"core_type,omitempty"`
 	BinaryPath string `json:"binary_path,omitempty"`
 	ConfigPath string `json:"config_path,omitempty"`
 	WorkDir    string `json:"work_dir,omitempty"`
@@ -67,7 +66,6 @@ type svcResponse struct {
 	ProtocolVersion int    `json:"protocol_version"`
 	ServiceVersion  string `json:"service_version"`
 	Running         bool   `json:"running"`
-	CoreType        string `json:"core_type"`
 	PID             int    `json:"pid"`
 	MemoryBytes     int64  `json:"memory_bytes"`
 	LastError       string `json:"last_error"`
@@ -230,7 +228,6 @@ func (b *windowsServiceBackend) StartCore(
 
 	payload, err := json.Marshal(svcRequest{
 		Op:         "start",
-		CoreType:   string(model.NormalizeCoreType(req.CoreType)),
 		BinaryPath: req.BinaryPath,
 		ConfigPath: req.ConfigPath,
 		WorkDir:    req.WorkDir,

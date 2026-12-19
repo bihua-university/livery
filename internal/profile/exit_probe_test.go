@@ -1,7 +1,6 @@
 package profile
 
 import (
-	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -73,70 +72,6 @@ rules:
 	}
 }
 
-func TestCompileSingBoxOpensTheExitProbe(t *testing.T) {
-	raw := []byte(`{
-  "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen_port": 7890}],
-  "outbounds": [
-    {"type": "selector", "tag": "Proxy", "outbounds": ["HK-01", "JP-01"]},
-    {"type": "urltest", "tag": "Auto", "outbounds": ["HK-01", "JP-01"]},
-    {"type": "shadowsocks", "tag": "HK-01", "server": "1.1.1.1", "server_port": 1},
-    {"type": "vmess", "tag": "JP-01", "server": "2.2.2.2", "server_port": 2},
-    {"type": "block", "tag": "block"}
-  ],
-  "endpoints": [{"type": "wireguard", "tag": "WG-US"}],
-  "route": {"rules": [{"action": "sniff"}, {"domain_suffix": ["example.com"], "outbound": "Proxy"}], "final": "Proxy"}
-}`)
-	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreSingBox
-	out, err := compileSingBox(raw, model.Profile{}, settings, testProbe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg map[string]any
-	if err := json.Unmarshal(out, &cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	var group, direct map[string]any
-	for _, o := range toSlice(cfg["outbounds"]) {
-		switch o := o.(map[string]any); o["tag"] {
-		case model.ExitProbeGroup:
-			group = o
-		case "DIRECT":
-			direct = o
-		}
-	}
-	if direct == nil || direct["type"] != "direct" {
-		t.Fatalf("measuring this device needs a direct outbound tagged as Mihomo's: %v", cfg["outbounds"])
-	}
-	if group == nil || group["type"] != "selector" || !slices.Equal(strSlice(group["outbounds"]), []string{"DIRECT", "HK-01", "JP-01", "WG-US"}) {
-		t.Fatalf("the probe selector should hold direct and every node, no groups: %v", group)
-	}
-	if first := toSlice(cfg["outbounds"])[0].(map[string]any); first["tag"] != "Proxy" {
-		t.Fatalf("the first outbound, sing-box's default, should stay the profile's: %v", first)
-	}
-
-	var entry map[string]any
-	for _, in := range toSlice(cfg["inbounds"]) {
-		if in := in.(map[string]any); in["tag"] == "livery-exit-probe" {
-			entry = in
-		}
-	}
-	if entry["tag"] != "livery-exit-probe" || entry["listen"] != "127.0.0.1" || intVal(entry["listen_port"]) != testProbe.Port {
-		t.Fatalf("unexpected probe entry: %v", entry)
-	}
-	users := toSlice(entry["users"])
-	if len(users) != 1 || users[0].(map[string]any)["username"] != "livery" || users[0].(map[string]any)["password"] != "secret" {
-		t.Fatalf("the probe entry should ask for its own login: %v", entry["users"])
-	}
-
-	rules := toSlice(cfg["route"].(map[string]any)["rules"])
-	first := rules[0].(map[string]any)
-	if !slices.Equal(strSlice(first["inbound"]), []string{"livery-exit-probe"}) || first["outbound"] != model.ExitProbeGroup {
-		t.Fatalf("the probe entry's rule should come before all others: %v", rules)
-	}
-}
-
 func TestOnlyTheConfigACoreRunsOpensTheExitProbe(t *testing.T) {
 	m, err := NewManager(t.TempDir())
 	if err != nil {
@@ -155,7 +90,7 @@ func TestOnlyTheConfigACoreRunsOpensTheExitProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	// What the rules page and the editor's check compile is the profile as the user wrote it.
-	shown, err := CompileForCore(raw, prof, m.Settings())
+	shown, err := CompileMihomo(raw, prof, m.Settings())
 	if err != nil {
 		t.Fatal(err)
 	}

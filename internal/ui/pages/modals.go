@@ -58,18 +58,14 @@ func importModal(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	components.ModalShell(a, p, &a.ShowImportModal, 460, func() {
 		ui.Text(a.Tr("导入订阅链接", "Import Subscription URL")).Style(modalTitle(p, ts))
 		ui.Column().Style(s.Gap(8)).Children(func() {
-			ui.Text(a.Tr("订阅链接 (支持 sing-box JSON / Clash YAML / Base64)", "Subscription URL (sing-box JSON / Clash YAML / Base64)")).Style(fieldLabel(p, ts))
+			ui.Text(a.Tr("订阅链接 (支持 Mihomo/Clash YAML / Base64)", "Subscription URL (Mihomo/Clash YAML / Base64)")).Style(fieldLabel(p, ts))
 			components.TextField(a, &a.ImportURL, "https://example.com/sub", nil).Key("imp-url").AutoFocus().Style(s.Width(s.Fill))
 
 			ui.Text(a.Tr("配置名称 (可选)", "Profile Name (optional)")).Style(fieldLabel(p, ts))
 			components.TextField(a, &a.ImportName, a.Tr("留空则自动识别", "Auto-detect if blank"), nil).Key("imp-name").Style(s.Width(s.Fill))
 
 			ui.Text("User-Agent").Style(fieldLabel(p, ts))
-			uaPlaceholder := "mihomo/1.19.0 (clash.meta; Livery)"
-			if model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreSingBox {
-				uaPlaceholder = "sing-box 1.11.0 (Livery)"
-			}
-			components.TextField(a, &a.ImportUA, uaPlaceholder, nil).Key("imp-ua").Style(s.Width(s.Fill))
+			components.TextField(a, &a.ImportUA, "mihomo/1.19.0 (clash.meta; Livery)", nil).Key("imp-ua").Style(s.Width(s.Fill))
 
 			components.Checkbox(a, "imp-proxy", &a.ImportUseProxy, a.Tr("通过当前本地代理端口下载", "Download via local proxy port"), nil)
 		})
@@ -225,8 +221,11 @@ func metaModal(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				a.Profiles = a.PM.Profiles()
 				a.ShowMetaModal = false
 				a.Notify(a.Tr("配置属性已保存", "Profile updated"))
-				if a.MetaDraft.ID == a.SettingsData.ActiveProfileID && a.CoreInfo.Status == model.CoreRunning {
-					a.ApplyProfileChanges()
+				if a.MetaDraft.ID == a.SettingsData.ActiveProfileID {
+					a.RefreshEffectiveFollowSettings()
+					if a.CoreInfo.Status == model.CoreRunning {
+						a.ApplyProfileChanges()
+					}
 				}
 			}))
 		})

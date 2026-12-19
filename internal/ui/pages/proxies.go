@@ -343,8 +343,7 @@ type nodeTile struct {
 
 func groupTiles(a *app.App, g model.ProxyGroup, groupMatches bool) []nodeTile {
 	isAutoGroup := strings.EqualFold(g.Type, "Fallback") || strings.EqualFold(g.Type, "URLTest")
-	selectable := strings.EqualFold(g.Type, "Selector") ||
-		(model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo && isAutoGroup)
+	selectable := strings.EqualFold(g.Type, "Selector") || isAutoGroup
 	names := filteredSortedNodes(a, g, proxyQuery(a), groupMatches)
 	out := make([]nodeTile, 0, len(names))
 	for _, name := range names {
@@ -502,7 +501,7 @@ func coreStoppedState(a *app.App, p theme.Palette, ts theme.TypeScale, icon *ui.
 		}
 		return a.Tr("立即启动核心", "Start Core")
 	})
-	components.EmptyState(p, ts, icon, a.CoreDisplayName()+a.Tr(" 核心未运行", " core is not running"), subtitle, func() {
+	components.EmptyState(p, ts, icon, a.Tr("Mihomo 核心未运行", "Mihomo core is not running"), subtitle, func() {
 		components.PrimaryActionButton(p, ts, icons.Play, start).
 			Disabled(live(a, a.IsCoreBusy)).
 			OnClick(func() { go a.StartCore() })

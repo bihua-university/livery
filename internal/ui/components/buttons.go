@@ -19,6 +19,7 @@ func ActionButton[L ui.StringValue](p theme.Palette, ts theme.TypeScale, icon *u
 		s.BorderColor(p.Border),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 	).Children(func() {
 		if icon != nil {
 			ui.Icon(icon).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
@@ -38,6 +39,7 @@ func PrimaryActionButton[L ui.StringValue](p theme.Palette, ts theme.TypeScale, 
 		s.Background(p.Primary),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Opacity(0.9)),
+		s.Disabled(s.Opacity(0.40), s.Cursor(s.CursorDefault)),
 	).Children(func() {
 		if icon != nil {
 			ui.Icon(icon).Style(s.FontSize(14), s.TextColor(p.PrimaryForeground))
@@ -76,6 +78,7 @@ func IconActionButton(p theme.Palette, icon *ui.SVG, tooltip string) ui.Element 
 		s.BorderColor(p.Border),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 	).Label(tooltip).Tooltip(tooltip).Children(func() {
 		ui.Icon(icon).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
 	})

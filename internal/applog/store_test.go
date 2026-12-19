@@ -24,7 +24,7 @@ func TestStoreTailFilterAndRotate(t *testing.T) {
 		st.Append(model.LogEntry{
 			Time:    time.Now(),
 			Level:   lvl,
-			Source:  "sing-box",
+			Source:  "mihomo",
 			Message: fmt.Sprintf("line-%02d", i),
 		})
 	}

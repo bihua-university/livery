@@ -2,7 +2,7 @@ package pages
 
 import (
 	"fmt"
-	"reflect"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +15,7 @@ import (
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/icons"
 	"github.com/bihua-university/livery/internal/model"
+	"github.com/bihua-university/livery/internal/profile"
 	"github.com/bihua-university/livery/internal/sysproxy"
 	"github.com/bihua-university/livery/internal/theme"
 	"github.com/bihua-university/livery/internal/ui/components"
@@ -32,17 +33,10 @@ func Settings(a *app.App, p theme.Palette, ts theme.TypeScale) {
 						Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle))
 				})
 
-				// The sections about the core are made for the core chosen, and anew as it changes.
-				ui.DynamicOn(live(a, func() model.CoreType { return model.NormalizeCoreType(a.SettingsData.CoreType) }), func(coreType model.CoreType) {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
-						settingsCoreSection(a, p, ts, coreType)
-						if coreType == model.CoreMihomo {
-							settingsMihomoSection(a, p, ts)
-						}
-						settingsNetworkSection(a, p, ts)
-						settingsGeoSection(a, p, ts, coreType)
-					})
-				})
+				settingsCoreSection(a, p, ts)
+				settingsMihomoSection(a, p, ts)
+				settingsNetworkSection(a, p, ts)
+				settingsGeoSection(a, p, ts)
 				settingsAppearanceSection(a, p, ts)
 				settingsUpdatesSection(a, p, ts)
 				settingsDataSection(a, p, ts)
@@ -61,12 +55,106 @@ func grid(n int, gap float32) s.Attr {
 	return s.Of(s.Columns(s.Repeat(n, s.Fr(1))), s.Gap(gap))
 }
 
-func settingsCoreSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreType model.CoreType) {
-	coreName := model.CoreDisplayName(coreType)
+func normIntDraft(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if n, err := strconv.Atoi(trimmed); err == nil {
+		return strconv.Itoa(n)
+	}
+	return trimmed
+}
 
+func normDirDraft(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Clean(trimmed)
+}
+
+func corePathDirty(a *app.App) bool {
+	return strings.TrimSpace(a.MihomoPathDraft) != strings.TrimSpace(a.SettingsData.MihomoPath)
+}
+
+func corePortsDirty(a *app.App) bool {
+	return normIntDraft(a.MixedPortDraft) != strconv.Itoa(a.SettingsData.MixedPort) ||
+		normIntDraft(a.APIPortDraft) != strconv.Itoa(a.SettingsData.ClashAPIPort) ||
+		strings.TrimSpace(a.APISecretDraft) != strings.TrimSpace(a.SettingsData.ClashAPISecret)
+}
+
+func latencyDirty(a *app.App) bool {
+	return strings.TrimSpace(a.DelayTestURLDraft) != strings.TrimSpace(a.SettingsData.DelayTestURL) ||
+		normIntDraft(a.DelayTimeoutDraft) != strconv.Itoa(a.SettingsData.DelayTestTimeoutMs)
+}
+
+func scriptTimeoutDirty(a *app.App) bool {
+	return normIntDraft(a.ScriptTimeoutDraft) != strconv.Itoa(a.SettingsData.ScriptTimeoutMs)
+}
+
+func bypassDirty(a *app.App) bool {
+	return sysproxy.NormalizeBypass(a.SystemProxyBypassDraft) != sysproxy.NormalizeBypass(a.SettingsData.SystemProxyBypass)
+}
+
+func bypassCanReset(a *app.App) bool {
+	def := sysproxy.NormalizeBypass(sysproxy.DefaultBypass())
+	return sysproxy.NormalizeBypass(a.SystemProxyBypassDraft) != def ||
+		sysproxy.NormalizeBypass(a.SettingsData.SystemProxyBypass) != def
+}
+
+func tunSettingsDirty(a *app.App) bool {
+	return strings.TrimSpace(a.TUNInterfaceDraft) != strings.TrimSpace(a.SettingsData.TUNInterfaceName) ||
+		normIntDraft(a.TUNMTUDraft) != strconv.Itoa(a.SettingsData.TUNMTU)
+}
+
+func geoDirDirty(a *app.App) bool {
+	return normDirDraft(a.GeoDataDirDraft) != normDirDraft(a.SettingsData.GeoDataDir)
+}
+
+func unsavedHint(a *app.App, p theme.Palette, ts theme.TypeScale, key string, dirty func() bool) {
+	ui.Show(dirty, func() {
+		components.StatusChip(ts, a.Tr("有未保存修改", "Unsaved"), p.WarningSurface, p.WarningSurfaceForeground, p.Warning).Key(key)
+	})
+}
+
+func followEffectiveBadge(
+	a *app.App,
+	p theme.Palette,
+	ts theme.TypeScale,
+	key string,
+	isFollowing func() bool,
+	getVal func() profile.EffectiveValue,
+	format func(profile.EffectiveValue) string,
+) {
+	visible := live(a, func() bool {
+		ev := getVal()
+		if ev.Value == "" {
+			return false
+		}
+		return ev.Origin == profile.OriginScript || isFollowing()
+	})
+	ui.Show(visible, func() {
+		components.LiveTintedChip(ts, live(a, func() components.TintedChipLook {
+			ev := getVal()
+			txt := format(ev)
+			if ev.Origin == profile.OriginScript {
+				return components.TintedChipLook{
+					Label: a.Tr("脚本: ", "Script: ") + txt,
+					Bg:    p.ScriptSurface,
+					Fg:    p.ScriptSurfaceForeground,
+				}
+			}
+			return components.TintedChipLook{
+				Label: txt,
+				Bg:    p.ProgressSurface,
+				Fg:    p.ProgressSurfaceForeground,
+			}
+		})).Key(key)
+	})
+}
+
+func settingsCoreSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	components.SettingsGroup(p, ts, icons.Zap,
-		coreName+a.Tr(" 核心", " Core"),
-		a.Tr("配置底层代理内核、监听端口与节点测速行为", "Configure the proxy core binary, inbound ports, and latency testing"),
+		a.Tr("Mihomo 核心", "Mihomo Core"),
+		a.Tr("配置资源下载源、底层代理内核、监听端口与节点测速行为", "Configure download source, Mihomo binary, inbound ports, and latency testing"),
 		func() {
 			components.LiveStatusChip(ts, live(a, func() components.ChipLook {
 				if a.CoreInfo.Found {
@@ -77,45 +165,55 @@ func settingsCoreSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreTy
 		},
 		func() {
 			components.SettingItem(p, ts,
-				a.Tr("核心引擎", "Core Engine"),
-				a.Tr("切换底层代理内核，核心运行时将自动重启生效", "Switch the underlying proxy engine; restarts automatically if running"),
+				a.Tr("资源下载源", "Download Source"),
+				a.Tr("统一用于 Mihomo 核心与 GeoIP/规则数据库下载；国内镜像失败时自动回退 GitHub，下载中切换会立即重新下载", "Used for Mihomo core and GeoIP/GeoSite downloads; CN Mirror falls back to GitHub and switching restarts active downloads"),
 				nil,
 				func() {
-					components.SegmentedValue(a, p, ts, func() model.CoreType { return coreType }, []components.SegmentOption[model.CoreType]{
-						{Value: model.CoreMihomo, Label: "Mihomo"},
-						{Value: model.CoreSingBox, Label: "sing-box"},
-					}, a.SwitchCoreType).Key("set-core-type-seg")
+					components.SegmentedValue(a, p, ts, func() model.DownloadSource {
+						return model.NormalizeDownloadSource(a.SettingsData.DownloadSource)
+					}, []components.SegmentOption[model.DownloadSource]{
+						{Value: model.DownloadSourceCN, Label: a.Tr("国内镜像", "CN Mirror")},
+						{Value: model.DownloadSourceGitHub, Label: a.Tr("GitHub 直连", "GitHub")},
+					}, a.SetDownloadSource).Key("set-download-source")
 				},
 			)
 
 			components.SettingDivider(p)
 
-			pathPtr := &a.SettingsData.MihomoPath
-			if coreType == model.CoreSingBox {
-				pathPtr = &a.SettingsData.CorePath
+			pathDirty := live(a, func() bool { return corePathDirty(a) })
+			saveCorePath := func() {
+				if !corePathDirty(a) {
+					return
+				}
+				cleaned := strings.TrimSpace(a.MihomoPathDraft)
+				a.MihomoPathDraft = cleaned
+				a.SettingsData.MihomoPath = cleaned
+				a.ApplySettings(false)
+				a.CoreInfo = a.CM.RefreshBinaryInfo(cleaned)
+				a.Notify(a.Tr("核心路径已保存", "Core path saved"))
 			}
 			components.SettingBlock(p, ts,
-				fmt.Sprintf(a.Tr("%s 核心路径", "%s Binary Path"), coreName),
+				a.Tr("Mihomo 核心路径", "Mihomo Binary Path"),
 				a.Tr("留空自动探测默认 bin/ 目录或系统 PATH；点击下载将保存至此处", "Leave blank to auto-detect in default bin/ or PATH; downloads save here"),
-				nil,
+				func() { unsavedHint(a, p, ts, "unsaved-core-path", pathDirty) },
 				func() {
 					ui.Row().Style(s.Gap(8)).Children(func() {
-						components.TextField(a, pathPtr, "", func() {
-							a.ApplySettings(false)
-							a.CoreInfo = a.CM.RefreshBinaryInfo(*pathPtr)
-						}).Placeholder(live(a, func() string {
+						components.TextField(a, &a.MihomoPathDraft, "", saveCorePath).Placeholder(live(a, func() string {
 							if a.CoreInfo.BinaryPath != "" {
 								return a.CoreInfo.BinaryPath
 							}
 							return a.Tr("自动探测默认 bin/ 目录或系统 PATH", "Auto-detect default bin/ or PATH")
-						})).Key("set-core-path-" + string(coreType)).Style(s.Grow(1))
+						})).Key("set-core-path").Style(s.Grow(1))
+						components.ActionButton(p, ts, icons.Check, a.Tr("保存", "Save")).Key("save-core-path").
+							Disabled(live(a, func() bool { return !corePathDirty(a) })).
+							OnClick(a.Act(saveCorePath))
 						components.ActionButton(p, ts, icons.Profiles, a.Tr("选文件", "File")).OnClick(func() {
 							go pickCorePath(a, false)
 						})
 						components.ActionButton(p, ts, icons.Folder, a.Tr("选目录", "Folder")).OnClick(func() {
 							go pickCorePath(a, true)
 						})
-						components.ActionButton(p, ts, icons.Download, a.Tr("下载最新版", "Install Latest")).
+						components.ActionButton(p, ts, icons.Download, a.Tr("下载最新版", "Install Latest")).Key("btn-install-core").
 							Disabled(live(a, func() bool { return a.InstallingCore })).
 							OnClick(a.Act(a.StartInstallCore))
 					})
@@ -127,21 +225,22 @@ func settingsCoreSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreTy
 
 			components.SettingDivider(p)
 
+			portsDirty := live(a, func() bool { return corePortsDirty(a) })
 			components.SettingSubheader(p, ts, a.Tr("监听端口与控制接口", "Ports & Controller"), func() {
+				unsavedHint(a, p, ts, "unsaved-core-ports", portsDirty)
 				components.PrimaryActionButton(p, ts, icons.Check, a.Tr("应用端口与核心设置", "Apply Core Settings")).
-					Disabled(live(a, func() bool { return a.ApplyingInbound })).
-					OnClick(a.Act(func() { commitNumericSettings(a) }))
+					Key("apply-core-settings").
+					Disabled(live(a, func() bool { return a.ApplyingInbound || !corePortsDirty(a) })).
+					OnClick(a.Act(func() { commitCoreSettings(a) }))
 			})
 
 			components.SettingBlock(p, ts, "", "", nil, func() {
-				commit := func() { commitNumericSettings(a) }
+				commit := func() { commitCoreSettings(a) }
 				ui.Box().Style(grid(3, 10)).Children(func() {
 					components.LabeledInput(a, p, ts, "set-mixed-port", a.Tr("Mixed 入站端口 (HTTP/SOCKS5)", "Mixed Inbound Port"), "7890", &a.MixedPortDraft, commit).
 						Disabled(live(a, func() bool { return a.ApplyingInbound }))
 					components.LabeledInput(a, p, ts, "set-api-port", a.Tr("Clash API 端口", "Clash API Port"), "9090", &a.APIPortDraft, commit)
-					components.LabeledInput(a, p, ts, "set-api-secret", "Clash API Secret", a.Tr("可选，留空不鉴权", "Optional"), &a.SettingsData.ClashAPISecret, func() {
-						a.ApplySettings(true)
-					})
+					components.LabeledInput(a, p, ts, "set-api-secret", "Clash API Secret", a.Tr("可选，留空不鉴权", "Optional"), &a.APISecretDraft, commit)
 				})
 
 				ui.Box().Style(grid(2, 10)).Children(func() {
@@ -159,34 +258,54 @@ func settingsCoreSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreTy
 
 			components.SettingDivider(p)
 
-			components.SettingSubheader(p, ts, a.Tr("测速、日志与切换行为", "Latency, Logging & Switching"), nil)
+			latDirty := live(a, func() bool { return latencyDirty(a) })
+			saveLatency := func() {
+				if !latencyDirty(a) {
+					return
+				}
+				u := strings.TrimSpace(a.DelayTestURLDraft)
+				if u == "" {
+					a.Notify(a.Tr("延迟测速 URL 不能为空", "Latency test URL cannot be empty"))
+					return
+				}
+				ms, err := strconv.Atoi(strings.TrimSpace(a.DelayTimeoutDraft))
+				if err != nil || ms < 1 || ms > 65535 {
+					a.Notify(a.Tr("测速超时须为 1–65535 毫秒", "Enter a timeout from 1 to 65535 ms"))
+					return
+				}
+				a.SavePreference(func(s *model.AppSettings) {
+					s.DelayTestURL = u
+					s.DelayTestTimeoutMs = ms
+				}, func() {
+					a.DelayTestURLDraft = u
+					a.DelayTimeoutDraft = strconv.Itoa(ms)
+					a.Notify(a.Tr("测速设置已保存", "Latency settings saved"))
+				})
+			}
+
+			components.SettingSubheader(p, ts, a.Tr("测速、日志与切换行为", "Latency, Logging & Switching"), func() {
+				unsavedHint(a, p, ts, "unsaved-latency", latDirty)
+				components.ActionButton(p, ts, icons.Check, a.Tr("保存测速设置", "Save Latency")).Key("save-delay-timeout").
+					Disabled(live(a, func() bool { return a.SavingPreference || !latencyDirty(a) })).
+					OnClick(a.Act(saveLatency))
+			})
 
 			components.SettingBlock(p, ts, "", "", nil, func() {
 				ui.Box().Style(s.Columns(s.Tracks(s.Fr(2).Min(180), s.Fr(1).Min(110), s.Fr(1).Min(110))), s.Gap(10)).Children(func() {
 					ui.Column().Style(s.MinWidth(0), s.Gap(4)).Children(func() {
 						ui.Text(a.Tr("延迟测速 URL", "Latency Test URL")).Style(fieldCaption(p, ts))
-						components.TextField(a, &a.SettingsData.DelayTestURL, "", func() { a.ApplySettings(false) }).
+						components.TextField(a, &a.DelayTestURLDraft, "", saveLatency).
 							Key("set-test-url").Style(s.Width(s.Fill))
 					})
 					ui.Column().Style(s.MinWidth(0), s.Gap(4)).Children(func() {
 						ui.Text(a.Tr("测速超时 (ms)", "Test timeout (ms)")).Style(fieldCaption(p, ts))
-						ui.Row().Style(s.Gap(4)).Children(func() {
-							save := func() {
-								ms, err := strconv.Atoi(strings.TrimSpace(a.DelayTimeoutDraft))
-								if err != nil || ms < 1 || ms > 65535 {
-									a.Notify(a.Tr("测速超时须为 1–65535 毫秒", "Enter a timeout from 1 to 65535 ms"))
-									return
-								}
-								a.SavePreference(func(s *model.AppSettings) { s.DelayTestTimeoutMs = ms }, nil)
-							}
-							components.TextField(a, &a.DelayTimeoutDraft, "", save).Key("delay-timeout").Style(s.Grow(1), s.MinWidth(54))
-							components.IconActionButton(p, icons.Check, a.Tr("保存测速超时", "Save test timeout")).Key("save-delay-timeout").
-								Disabled(live(a, func() bool { return a.SavingPreference })).
-								OnClick(a.Act(save))
-						})
+						components.TextField(a, &a.DelayTimeoutDraft, "", saveLatency).Key("delay-timeout").Style(s.Width(s.Fill))
 					})
 					components.LabeledSelect(a, p, ts, "set-log-lvl", a.Tr("日志级别", "Log Level"), &a.SettingsData.LogLevel,
-						[]string{"trace", "debug", "info", "warn", "error"}, func() { a.ApplySettings(true) })
+						[]string{"trace", "debug", "info", "warn", "error"}, func() {
+							a.ApplySettings(true)
+							a.Notify(a.Tr("日志级别已保存", "Log level saved"))
+						})
 				})
 			})
 
@@ -197,9 +316,7 @@ func settingsCoreSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreTy
 				a.Tr("切换节点后主动中断旧连接，让正在进行的流量立即切到新节点", "Interrupt existing connections on node switch so traffic immediately uses the new node"),
 				&a.SettingsData.CloseConnectionsOnSwitch, nil, func() { a.ApplySettings(false) })
 
-			if coreType == model.CoreMihomo {
-				settingsDNSMode(a, p, ts)
-			}
+			settingsDNSMode(a, p, ts)
 		},
 	)
 }
@@ -218,11 +335,36 @@ func settingsDNSMode(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		if !prof.ok {
 			return
 		}
+		isFollowing := func() bool {
+			if cur, ok := a.FindProfile(prof.id); ok {
+				return cur.Override.DNSMode == ""
+			}
+			return true
+		}
+		formatDNS := func(ev profile.EffectiveValue) string {
+			switch ev.Value {
+			case "disabled":
+				return a.Tr("未启用", "Disabled")
+			case "normal":
+				if ev.Origin == profile.OriginDefault {
+					return a.Tr("默认普通", "Default normal")
+				}
+				return a.Tr("普通", "normal")
+			default:
+				if ev.Origin == profile.OriginDefault {
+					return a.Tr("默认 ", "Default ") + ev.Value
+				}
+				return ev.Value
+			}
+		}
 		components.SettingDivider(p)
 		components.SettingItem(p, ts,
 			a.Tr("DNS 增强模式", "DNS enhanced mode"),
 			a.Tr("fake-ip 响应更快；redir-host 返回真实 IP；跟随配置保留订阅原设置", "fake-ip resolves faster; redir-host returns real IPs; Use profile keeps subscription defaults"),
-			func() { components.TagChip(p, ts, prof.name) },
+			func() {
+				components.TagChip(p, ts, prof.name)
+				followEffectiveBadge(a, p, ts, "badge-eff-dns", isFollowing, func() profile.EffectiveValue { return a.EffectiveFollow.DNSMode }, formatDNS)
+			},
 			func() {
 				components.SegmentedValue(a, p, ts, func() string {
 					if cur, ok := a.FindProfile(prof.id); ok {
@@ -250,7 +392,17 @@ func settingsMihomoSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		{Value: boolOverrideOff, Label: a.Tr("关闭", "Off")},
 	}
 	busy := live(a, func() bool { return a.SavingPreference || a.IsCoreBusy() })
-	boolItem := func(key, title, desc string, value func() *bool, set func(*model.AppSettings, *bool)) {
+	formatBool := func(ev profile.EffectiveValue) string {
+		val := a.Tr("关闭", "Off")
+		if ev.Value == "true" {
+			val = a.Tr("开启", "On")
+		}
+		if ev.Origin == profile.OriginDefault {
+			return a.Tr("默认", "Default ") + val
+		}
+		return val
+	}
+	boolItem := func(key, badgeKey, title, desc string, value func() *bool, eff func() profile.EffectiveValue, set func(*model.AppSettings, *bool)) {
 		cur := func() boolOverride {
 			switch v := value(); {
 			case v == nil:
@@ -260,14 +412,20 @@ func settingsMihomoSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			}
 			return boolOverrideOff
 		}
-		components.SettingItem(p, ts, title, desc, nil, func() {
+		components.SettingItem(p, ts, title, desc, func() {
+			followEffectiveBadge(a, p, ts, badgeKey, func() bool { return value() == nil }, eff, formatBool)
+		}, func() {
 			components.SegmentedValue(a, p, ts, cur, boolOpts, func(choice boolOverride) {
 				var override *bool
 				if choice != boolOverrideDefault {
 					on := choice == boolOverrideOn
 					override = &on
 				}
-				a.SavePreference(func(s *model.AppSettings) { set(s, override) }, a.ApplyProfileChanges)
+				a.SavePreference(func(s *model.AppSettings) { set(s, override) }, func() {
+					a.RefreshEffectiveFollowSettings()
+					a.Notify(a.Tr("设置已保存", "Settings saved"))
+					a.ApplyProfileChanges()
+				})
 			}).Key(key).Disabled(busy)
 		})
 	}
@@ -277,53 +435,85 @@ func settingsMihomoSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		a.Tr("覆写内核运行参数并管理本地 DNS 与 Fake-IP 缓存", "Override Mihomo runtime behavior and manage local DNS / Fake-IP caches"),
 		nil,
 		func() {
-			boolItem("set-tcp-concurrent",
+			boolItem("set-tcp-concurrent", "badge-eff-tcp",
 				a.Tr("TCP 并发连接", "Concurrent TCP connections"),
 				a.Tr("并发连接同一域名解析出的多个 IP，加快建连速度", "Dial multiple resolved IPs concurrently for faster connection setup"),
-				func() *bool { return a.SettingsData.TCPConcurrent }, func(s *model.AppSettings, v *bool) { s.TCPConcurrent = v })
+				func() *bool { return a.SettingsData.TCPConcurrent },
+				func() profile.EffectiveValue { return a.EffectiveFollow.TCPConcurrent },
+				func(s *model.AppSettings, v *bool) { s.TCPConcurrent = v })
 
 			components.SettingDivider(p)
 
-			boolItem("set-ipv6",
+			boolItem("set-ipv6", "badge-eff-ipv6",
 				"IPv6",
 				a.Tr("允许内核处理 IPv6 流量与解析；纯 IPv4 环境建议关闭", "Allow IPv6 routing and AAAA lookups; turn off on IPv4-only networks"),
-				func() *bool { return a.SettingsData.IPv6 }, func(s *model.AppSettings, v *bool) { s.IPv6 = v })
+				func() *bool { return a.SettingsData.IPv6 },
+				func() profile.EffectiveValue { return a.EffectiveFollow.IPv6 },
+				func(s *model.AppSettings, v *bool) { s.IPv6 = v })
 
 			components.SettingDivider(p)
 
+			formatLoader := func(ev profile.EffectiveValue) string {
+				val := a.Tr("低内存", "Low memory")
+				if ev.Value == "standard" {
+					val = a.Tr("标准", "Standard")
+				} else if ev.Value != "" && ev.Value != "memconservative" {
+					val = ev.Value
+				}
+				if ev.Origin == profile.OriginDefault {
+					return a.Tr("默认", "Default ") + val
+				}
+				return val
+			}
 			components.SettingItem(p, ts,
 				a.Tr("Geo 数据加载器", "Geo data loader"),
 				a.Tr("低内存模式可显著降低 Mihomo 常驻内存占用", "Low memory mode reduces Mihomo resident RAM usage"),
-				nil,
+				func() {
+					followEffectiveBadge(a, p, ts, "badge-eff-geoloader",
+						func() bool { return a.SettingsData.GeoDataLoader == "" },
+						func() profile.EffectiveValue { return a.EffectiveFollow.GeoDataLoader },
+						formatLoader)
+				},
 				func() {
 					components.SegmentedValue(a, p, ts, func() string { return a.SettingsData.GeoDataLoader }, []components.SegmentOption[string]{
 						{Value: "", Label: useProfileLabel},
 						{Value: "standard", Label: a.Tr("标准", "Standard")},
 						{Value: "memconservative", Label: a.Tr("低内存", "Low memory")},
 					}, func(loader string) {
-						a.SavePreference(func(s *model.AppSettings) { s.GeoDataLoader = loader }, a.ApplyProfileChanges)
+						a.SavePreference(func(s *model.AppSettings) { s.GeoDataLoader = loader }, func() {
+							a.RefreshEffectiveFollowSettings()
+							a.Notify(a.Tr("设置已保存", "Settings saved"))
+							a.ApplyProfileChanges()
+						})
 					}).Key("set-geodata-loader").Disabled(busy)
 				},
 			)
 
 			components.SettingDivider(p)
 
+			stDirty := live(a, func() bool { return scriptTimeoutDirty(a) })
 			components.SettingItem(p, ts,
 				a.Tr("扩展脚本执行超时 (ms)", "Extension script timeout (ms)"),
 				a.Tr("单次 JavaScript 扩展脚本执行上限（500–30000 毫秒），超时自动中断", "Max time for a single JavaScript extension script run (500–30000 ms) before interruption"),
-				nil,
+				func() { unsavedHint(a, p, ts, "unsaved-script-timeout", stDirty) },
 				func() {
 					save := func() {
+						if !scriptTimeoutDirty(a) {
+							return
+						}
 						ms, err := strconv.Atoi(strings.TrimSpace(a.ScriptTimeoutDraft))
 						if err != nil || ms < model.MinScriptTimeoutMs || ms > model.MaxScriptTimeoutMs {
 							a.Notify(a.Tr("脚本超时须为 500–30000 毫秒", "Enter a script timeout from 500 to 30000 ms"))
 							return
 						}
-						a.SavePreference(func(s *model.AppSettings) { s.ScriptTimeoutMs = ms }, nil)
+						a.SavePreference(func(s *model.AppSettings) { s.ScriptTimeoutMs = ms }, func() {
+							a.ScriptTimeoutDraft = strconv.Itoa(ms)
+							a.Notify(a.Tr("脚本超时已保存", "Script timeout saved"))
+						})
 					}
 					components.TextField(a, &a.ScriptTimeoutDraft, "", save).Key("script-timeout").Style(s.Width(92))
-					components.IconActionButton(p, icons.Check, a.Tr("保存脚本超时", "Save script timeout")).Key("save-script-timeout").
-						Disabled(live(a, func() bool { return a.SavingPreference })).
+					components.ActionButton(p, ts, icons.Check, a.Tr("保存", "Save")).Key("save-script-timeout").
+						Disabled(live(a, func() bool { return a.SavingPreference || !scriptTimeoutDirty(a) })).
 						OnClick(a.Act(save))
 				},
 			)
@@ -381,6 +571,7 @@ func settingsNetworkSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 							a.SettingsData.ProxyGuardInterval = interval
 							a.ApplySettings(false)
 							a.WakeProxyGuard()
+							a.Notify(a.Tr("守卫检查间隔已保存", "Guard interval saved"))
 						}).Key("set-guard-interval")
 					},
 				)
@@ -388,8 +579,14 @@ func settingsNetworkSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 			components.SettingDivider(p)
 
+			bpDirty := live(a, func() bool { return bypassDirty(a) })
 			applyBypass := func() {
-				a.SettingsData.SystemProxyBypass = sysproxy.NormalizeBypass(a.SettingsData.SystemProxyBypass)
+				if !bypassDirty(a) {
+					return
+				}
+				norm := sysproxy.NormalizeBypass(a.SystemProxyBypassDraft)
+				a.SystemProxyBypassDraft = norm
+				a.SettingsData.SystemProxyBypass = norm
 				a.ApplySettings(false)
 				if a.SettingsData.SystemProxyEnabled {
 					go a.SetSystemProxy(true)
@@ -400,22 +597,35 @@ func settingsNetworkSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			components.SettingBlock(p, ts,
 				a.Tr("系统代理绕过列表 (Bypass)", "System Proxy Bypass List"),
 				a.Tr("匹配这些地址或网段的流量将直接连接，支持逗号或分号分隔", "Hosts or subnets bypassing the OS proxy, separated by commas or semicolons"),
-				nil,
+				func() { unsavedHint(a, p, ts, "unsaved-bypass", bpDirty) },
 				func() {
 					ui.Row().Style(s.Gap(8)).Children(func() {
-						components.TextField(a, &a.SettingsData.SystemProxyBypass, "", applyBypass).Key("set-bypass").Style(s.Grow(1))
-						components.ActionButton(p, ts, nil, a.Tr("恢复默认", "Reset")).OnClick(a.Act(func() {
-							a.SettingsData.SystemProxyBypass = sysproxy.DefaultBypass()
-							applyBypass()
-						}))
-						components.ActionButton(p, ts, icons.Check, a.Tr("应用", "Apply")).OnClick(a.Act(applyBypass))
+						components.TextField(a, &a.SystemProxyBypassDraft, "", applyBypass).Key("set-bypass").Style(s.Grow(1))
+						components.ActionButton(p, ts, nil, a.Tr("恢复默认", "Reset")).Key("reset-bypass").
+							Disabled(live(a, func() bool { return !bypassCanReset(a) })).
+							OnClick(a.Act(func() {
+								def := sysproxy.NormalizeBypass(sysproxy.DefaultBypass())
+								a.SystemProxyBypassDraft = def
+								if bypassDirty(a) {
+									applyBypass()
+								}
+							}))
+						components.ActionButton(p, ts, icons.Check, a.Tr("应用", "Apply")).Key("apply-bypass").
+							Disabled(live(a, func() bool { return !bypassDirty(a) })).
+							OnClick(a.Act(applyBypass))
 					})
 				},
 			)
 
 			components.SettingDivider(p)
 
-			components.SettingSubheader(p, ts, a.Tr("TUN 虚拟网卡", "TUN Virtual Interface"), nil)
+			tunDirty := live(a, func() bool { return tunSettingsDirty(a) })
+			components.SettingSubheader(p, ts, a.Tr("TUN 虚拟网卡", "TUN Virtual Interface"), func() {
+				unsavedHint(a, p, ts, "unsaved-tun", tunDirty)
+				components.ActionButton(p, ts, icons.Check, a.Tr("应用 TUN 设置", "Apply TUN Settings")).Key("apply-tun-settings").
+					Disabled(live(a, func() bool { return !tunSettingsDirty(a) })).
+					OnClick(a.Act(func() { commitTUNSettings(a) }))
+			})
 
 			ui.Show(live(a, func() bool { return a.ServiceInfo.State != model.ServiceUnsupported }), func() {
 				settingsCoreServiceRow(a, p, ts)
@@ -424,10 +634,14 @@ func settingsNetworkSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 			applyTUN := func() { a.ApplySettings(a.SettingsData.TUNEnabled) }
 			components.SettingBlock(p, ts, "", "", nil, func() {
+				commitTUN := func() { commitTUNSettings(a) }
 				ui.Box().Style(grid(3, 10)).Children(func() {
-					components.LabeledSelect(a, p, ts, "set-tun-stack", a.Tr("TUN 协议栈", "TUN Stack"), &a.SettingsData.TUNStack, []string{"mixed", "system", "gvisor"}, applyTUN)
-					components.LabeledInput(a, p, ts, "set-tun-iface", a.Tr("TUN 网卡名", "TUN Interface"), "sing-tun", &a.SettingsData.TUNInterfaceName, applyTUN)
-					components.LabeledInput(a, p, ts, "set-tun-mtu", "TUN MTU", "9000", &a.TUNMTUDraft, func() { commitNumericSettings(a) })
+					components.LabeledSelect(a, p, ts, "set-tun-stack", a.Tr("TUN 协议栈", "TUN Stack"), &a.SettingsData.TUNStack, []string{"mixed", "system", "gvisor"}, func() {
+						applyTUN()
+						a.Notify(a.Tr("TUN 协议栈已保存", "TUN stack saved"))
+					})
+					components.LabeledInput(a, p, ts, "set-tun-iface", a.Tr("TUN 网卡名", "TUN Interface"), model.DefaultTUNInterfaceName, &a.TUNInterfaceDraft, commitTUN)
+					components.LabeledInput(a, p, ts, "set-tun-mtu", "TUN MTU", "9000", &a.TUNMTUDraft, commitTUN)
 				})
 
 				ui.Box().Style(grid(3, 10)).Children(func() {
@@ -514,7 +728,7 @@ func settingsCoreServiceRow(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	})
 }
 
-func settingsGeoSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreType model.CoreType) {
+func settingsGeoSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	components.SettingsGroup(p, ts, icons.Proxies,
 		a.Tr("GeoIP 与规则数据库", "GeoIP & GeoData"),
 		a.Tr("管理按国家/地区与域名集合进行分流匹配的本地数据库", "Manage local databases used for region and domain-set routing rules"),
@@ -536,7 +750,7 @@ func settingsGeoSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreTyp
 					return a.Tr("更新中...", "Updating...")
 				}
 				return a.Tr("立即更新 GeoIP", "Update GeoIP")
-			})).Disabled(live(a, func() bool { return a.UpdatingGeo })).OnClick(a.Act(a.StartGeoUpdate))
+			})).Key("btn-update-geo").Disabled(live(a, func() bool { return a.UpdatingGeo })).OnClick(a.Act(a.StartGeoUpdate))
 		},
 		func() {
 			ui.Show(live(a, func() bool { return len(a.GeoFiles) > 0 || a.GeoStatus != "" }), func() {
@@ -553,10 +767,18 @@ func settingsGeoSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreTyp
 				components.SettingDivider(p)
 			})
 
+			gDirDirty := live(a, func() bool { return geoDirDirty(a) })
+			applyGeoDir := func() {
+				if !geoDirDirty(a) {
+					return
+				}
+				a.ApplyGeoDataDir()
+			}
 			components.SettingBlock(p, ts,
 				a.Tr("Geo 数据目录", "GeoData Directory"),
 				a.Tr("留空使用默认配置目录，修改后仍兼容读取默认目录中的已有文件", "Blank uses the default data directory while staying compatible with existing files"),
 				func() {
+					unsavedHint(a, p, ts, "unsaved-geo-dir", gDirDirty)
 					components.ActionButton(p, ts, icons.Folder, a.Tr("打开 Geo 目录", "Open Geo Folder")).OnClick(func() {
 						app.OpenFolderInOS(core.EffectiveGeoDataDir(a.SettingsData, a.PM.DataDir()))
 					})
@@ -564,16 +786,22 @@ func settingsGeoSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreTyp
 				},
 				func() {
 					ui.Row().Style(s.Gap(8)).Children(func() {
-						components.TextField(a, &a.SettingsData.GeoDataDir, core.GeoDataDir(coreType, a.PM.DataDir()), a.ApplyGeoDataDir).
+						components.TextField(a, &a.GeoDataDirDraft, core.GeoDataDir(a.PM.DataDir()), applyGeoDir).
 							Key("set-geo-dir").Style(s.Grow(1))
 						components.ActionButton(p, ts, icons.Folder, a.Tr("选目录", "Folder")).OnClick(func() {
 							go pickGeoDataDir(a)
 						})
-						components.ActionButton(p, ts, icons.Check, a.Tr("应用", "Apply")).OnClick(a.Act(a.ApplyGeoDataDir))
-						ui.Show(live(a, func() bool { return strings.TrimSpace(a.SettingsData.GeoDataDir) != "" }), func() {
-							components.ActionButton(p, ts, nil, a.Tr("恢复默认", "Default")).OnClick(a.Act(func() {
-								a.SettingsData.GeoDataDir = ""
-								a.ApplyGeoDataDir()
+						components.ActionButton(p, ts, icons.Check, a.Tr("应用", "Apply")).Key("apply-geo-dir").
+							Disabled(live(a, func() bool { return !geoDirDirty(a) })).
+							OnClick(a.Act(applyGeoDir))
+						ui.Show(live(a, func() bool {
+							return strings.TrimSpace(a.GeoDataDirDraft) != "" || strings.TrimSpace(a.SettingsData.GeoDataDir) != ""
+						}), func() {
+							components.ActionButton(p, ts, nil, a.Tr("恢复默认", "Default")).Key("reset-geo-dir").OnClick(a.Act(func() {
+								a.GeoDataDirDraft = ""
+								if geoDirDirty(a) {
+									a.ApplyGeoDataDir()
+								}
 							}))
 						})
 					})
@@ -582,37 +810,18 @@ func settingsGeoSection(a *app.App, p theme.Palette, ts theme.TypeScale, coreTyp
 
 			components.SettingDivider(p)
 
-			components.SettingItem(p, ts,
-				a.Tr("数据库下载源", "Database Download Source"),
-				a.Tr("优先通过 cdn.jsdmirror.com 下载，失败自动回退 GitHub", "Prefer cdn.jsdmirror.com and fall back to GitHub automatically"),
-				nil,
-				func() {
-					components.SegmentedValue(a, p, ts, func() model.GeoSource { return model.NormalizeGeoSource(a.SettingsData.GeoSource) }, []components.SegmentOption[model.GeoSource]{
-						{Value: model.GeoSourceCN, Label: a.Tr("国内镜像", "CN Mirror")},
-						{Value: model.GeoSourceGitHub, Label: a.Tr("GitHub 直连", "GitHub")},
-					}, func(src model.GeoSource) {
-						a.SettingsData.GeoSource = src
-						a.ApplySettings(true)
-					}).Key("set-geo-source")
-				},
-			)
-
-			if coreType == model.CoreMihomo {
-				components.SettingDivider(p)
-
-				components.SettingBlock(p, ts, "", "", nil, func() {
-					ui.Box().Style(grid(2, 10)).Children(func() {
-						components.SettingToggleTile(a, p, ts, "set-geo-dat",
-							a.Tr("启用 Geodata 模式 (.dat)", "Use Geodata (.dat) mode"),
-							a.Tr("使用 .dat 替代 MMDB 兼容更多规则集", "Use .dat files for broader ruleset support"),
-							&a.SettingsData.GeoDataMode, func() { a.ApplySettings(true) })
-						components.SettingToggleTile(a, p, ts, "set-geo-auto",
-							a.Tr("自动更新 Geo 数据库 (24h)", "Auto-update Geo databases (24h)"),
-							a.Tr("每 24 小时后台自动刷新规则库", "Auto-refresh Geo databases every 24h"),
-							&a.SettingsData.GeoAutoUpdate, func() { a.ApplySettings(true) })
-					})
+			components.SettingBlock(p, ts, "", "", nil, func() {
+				ui.Box().Style(grid(2, 10)).Children(func() {
+					components.SettingToggleTile(a, p, ts, "set-geo-dat",
+						a.Tr("启用 Geodata 模式 (.dat)", "Use Geodata (.dat) mode"),
+						a.Tr("使用 .dat 替代 MMDB 兼容更多规则集", "Use .dat files for broader ruleset support"),
+						&a.SettingsData.GeoDataMode, func() { a.ApplySettings(true) })
+					components.SettingToggleTile(a, p, ts, "set-geo-auto",
+						a.Tr("自动更新 Geo 数据库 (24h)", "Auto-update Geo databases (24h)"),
+						a.Tr("每 24 小时后台自动刷新规则库", "Auto-refresh Geo databases every 24h"),
+						&a.SettingsData.GeoAutoUpdate, func() { a.ApplySettings(true) })
 				})
-			}
+			})
 		},
 	)
 }
@@ -726,10 +935,7 @@ func settingsAppearanceSection(a *app.App, p theme.Palette, ts theme.TypeScale) 
 						a.Tr("开机自启动", "Launch at Login"),
 						a.Tr("登录系统后自动启动 Livery", "Launch Livery when you sign in"),
 						&a.SettingsData.LaunchAtLogin, func() {
-							if err := mygo.App.SetOpenAtLogin(a.SettingsData.LaunchAtLogin); err != nil {
-								a.Notify(err.Error())
-							}
-							_ = a.PM.SaveSettings(a.SettingsData)
+							a.SetLaunchAtLogin(a.SettingsData.LaunchAtLogin)
 						})
 					components.SettingToggleTile(a, p, ts, "set-silent",
 						a.Tr("静默启动 (隐藏到托盘)", "Silent Start (start in tray)"),
@@ -850,36 +1056,75 @@ func settingsDataSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	)
 }
 
-func commitNumericSettings(a *app.App) {
-	prev := a.PM.Settings()
-	if port, err := strconv.Atoi(strings.TrimSpace(a.MixedPortDraft)); err == nil && port > 0 && port <= 65535 {
-		a.SettingsData.MixedPort = port
-	}
-	if port, err := strconv.Atoi(strings.TrimSpace(a.APIPortDraft)); err == nil && port > 0 && port <= 65535 {
-		a.SettingsData.ClashAPIPort = port
-	}
-	if mtu, err := strconv.Atoi(strings.TrimSpace(a.TUNMTUDraft)); err == nil && mtu >= 576 && mtu <= 65535 {
-		a.SettingsData.TUNMTU = mtu
-	}
-	otherSettings := a.SettingsData
-	otherSettings.MixedPort = prev.MixedPort
-	if reflect.DeepEqual(otherSettings, prev) {
-		if a.SettingsData.MixedPort != prev.MixedPort {
-			a.ApplyInbound("mixed-port")
-		} else if !a.CoreInfo.External {
-			a.ApplyProfileChanges()
-		}
+func commitCoreSettings(a *app.App) {
+	if !corePortsDirty(a) {
 		return
 	}
+	mixedPort, err := strconv.Atoi(strings.TrimSpace(a.MixedPortDraft))
+	if err != nil || mixedPort < 1 || mixedPort > 65535 {
+		a.Notify(a.Tr("Mixed 端口须为 1–65535 的整数", "Mixed port must be an integer between 1 and 65535"))
+		return
+	}
+	apiPort, err := strconv.Atoi(strings.TrimSpace(a.APIPortDraft))
+	if err != nil || apiPort < 1 || apiPort > 65535 {
+		a.Notify(a.Tr("Clash API 端口须为 1–65535 的整数", "Clash API port must be an integer between 1 and 65535"))
+		return
+	}
+	secret := strings.TrimSpace(a.APISecretDraft)
+
+	prev := a.PM.Settings()
+	mixedChanged := mixedPort != prev.MixedPort
+	apiChanged := apiPort != prev.ClashAPIPort || secret != strings.TrimSpace(prev.ClashAPISecret)
+
+	a.MixedPortDraft = strconv.Itoa(mixedPort)
+	a.APIPortDraft = strconv.Itoa(apiPort)
+	a.APISecretDraft = secret
+
+	if mixedChanged && !apiChanged {
+		a.SettingsData.MixedPort = mixedPort
+		a.ApplyInbound("mixed-port")
+		return
+	}
+
+	a.SettingsData.MixedPort = mixedPort
+	a.SettingsData.ClashAPIPort = apiPort
+	a.SettingsData.ClashAPISecret = secret
 	if err := a.PM.SaveSettings(a.SettingsData); err != nil {
 		a.Notify(err.Error())
 		return
 	}
-	a.Notify(a.Tr("设置已保存", "Settings saved"))
-	if a.SettingsData.SystemProxyEnabled && a.SettingsData.MixedPort != prev.MixedPort {
+	a.Notify(a.Tr("端口与核心设置已保存", "Core port & API settings saved"))
+	if a.SettingsData.SystemProxyEnabled && mixedChanged {
 		go a.SetSystemProxy(true)
 	}
 	if a.CoreInfo.Status == model.CoreRunning {
+		go a.RestartCore()
+	}
+}
+
+func commitTUNSettings(a *app.App) {
+	if !tunSettingsDirty(a) {
+		return
+	}
+	mtu, err := strconv.Atoi(strings.TrimSpace(a.TUNMTUDraft))
+	if err != nil || mtu < 576 || mtu > 65535 {
+		a.Notify(a.Tr("TUN MTU 须为 576–65535 的整数", "TUN MTU must be an integer between 576 and 65535"))
+		return
+	}
+	iface := strings.TrimSpace(a.TUNInterfaceDraft)
+	if iface == "" {
+		iface = model.DefaultTUNInterfaceName
+	}
+	a.TUNInterfaceDraft = iface
+	a.TUNMTUDraft = strconv.Itoa(mtu)
+	a.SettingsData.TUNInterfaceName = iface
+	a.SettingsData.TUNMTU = mtu
+	if err := a.PM.SaveSettings(a.SettingsData); err != nil {
+		a.Notify(err.Error())
+		return
+	}
+	a.Notify(a.Tr("TUN 设置已保存", "TUN settings saved"))
+	if a.SettingsData.TUNEnabled && a.CoreInfo.Status == model.CoreRunning {
 		go a.RestartCore()
 	}
 }
@@ -893,14 +1138,13 @@ const (
 )
 
 func pickCorePath(a *app.App, dir bool) {
-	targetCore := model.NormalizeCoreType(a.SettingsData.CoreType)
 	opts := mygo.OpenDialogOptions{
 		Parent: a.Window(),
-		Title:  fmt.Sprintf(a.Tr("选择 %s 可执行文件", "Select %s executable"), model.CoreDisplayName(targetCore)),
+		Title:  a.Tr("选择 Mihomo 可执行文件", "Select Mihomo executable"),
 	}
 	notifyMsg := a.Tr("已更新核心路径", "Core path updated")
 	if dir {
-		opts.Title = fmt.Sprintf(a.Tr("选择 %s 核心存放目录", "Select %s core directory"), model.CoreDisplayName(targetCore))
+		opts.Title = a.Tr("选择 Mihomo 核心存放目录", "Select Mihomo core directory")
 		opts.Directory = true
 		opts.CreateDirectories = true
 		notifyMsg = a.Tr("已更新核心目录", "Core directory updated")
@@ -910,11 +1154,10 @@ func pickCorePath(a *app.App, dir bool) {
 		return
 	}
 	a.UpdateUI(func() {
-		a.SettingsData.SetCorePathFor(targetCore, paths[0])
+		a.MihomoPathDraft = paths[0]
+		a.SettingsData.MihomoPath = paths[0]
 		_ = a.PM.SaveSettings(a.SettingsData)
-		if a.SettingsData.CoreType == targetCore {
-			a.CoreInfo = a.CM.RefreshBinaryInfo(paths[0])
-		}
+		a.CoreInfo = a.CM.RefreshBinaryInfo(paths[0])
 		a.Notify(notifyMsg)
 	})
 }
@@ -930,7 +1173,7 @@ func pickGeoDataDir(a *app.App) {
 		return
 	}
 	a.UpdateUI(func() {
-		a.SettingsData.GeoDataDir = paths[0]
+		a.GeoDataDirDraft = paths[0]
 		a.ApplyGeoDataDir()
 	})
 }

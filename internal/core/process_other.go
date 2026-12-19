@@ -5,8 +5,6 @@ package core
 import (
 	"os"
 	"os/exec"
-
-	"github.com/bihua-university/livery/internal/model"
 )
 
 type processGuard struct{}
@@ -35,9 +33,6 @@ func IsElevated() bool {
 	return os.Geteuid() == 0
 }
 
-func binaryNames(coreType model.CoreType) []string {
-	if model.NormalizeCoreType(coreType) == model.CoreSingBox {
-		return []string{"sing-box"}
-	}
+func binaryNames() []string {
 	return []string{"mihomo", "clash-meta"}
 }

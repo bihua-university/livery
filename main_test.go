@@ -1,7 +1,10 @@
 package main
 
 import (
+	"archive/zip"
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,6 +26,7 @@ import (
 
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
+	"github.com/bihua-university/livery/internal/profile"
 )
 
 var (
@@ -132,7 +136,18 @@ type e2eHarness struct {
 	winID   int64
 }
 
+type e2eLaunchOptions struct {
+	args         []string
+	extraEnv     []string
+	setupDataDir func(dataDir string)
+}
+
 func launchE2EApp(t *testing.T, settings model.AppSettings, args ...string) *e2eHarness {
+	t.Helper()
+	return launchE2EAppWith(t, settings, e2eLaunchOptions{args: args})
+}
+
+func launchE2EAppWith(t *testing.T, settings model.AppSettings, opts e2eLaunchOptions) *e2eHarness {
 	t.Helper()
 	skipIfNoE2E(t)
 	binPath := ensureE2EBinary(t)
@@ -160,6 +175,9 @@ func launchE2EApp(t *testing.T, settings model.AppSettings, args ...string) *e2e
 	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), settingsBytes, 0o600); err != nil {
 		t.Fatalf("write settings.json: %v", err)
 	}
+	if opts.setupDataDir != nil {
+		opts.setupDataDir(dataDir)
+	}
 
 	desktop, err := newE2EDesktop()
 	if err != nil {
@@ -171,7 +189,8 @@ func launchE2EApp(t *testing.T, settings model.AppSettings, args ...string) *e2e
 		"LIVERY_DATA_DIR="+dataDir,
 		"MYGO_AUTOMATION="+sockPath,
 	)
-	proc, err := startE2EProcess(desktop, binPath, env, args...)
+	env = append(env, opts.extraEnv...)
+	proc, err := startE2EProcess(desktop, binPath, env, opts.args...)
 	if err != nil {
 		t.Fatalf("start livery e2e binary: %v", err)
 	}
@@ -405,6 +424,47 @@ func (h *e2eHarness) readSettings() model.AppSettings {
 	return s
 }
 
+func (h *e2eHarness) pressKeyVisible(key string) {
+	h.t.Helper()
+	var target autoNode
+	h.waitUntil(5*time.Second, fmt.Sprintf("enabled pressable key %q", key), func(nodes []autoNode) bool {
+		n, ok := findByKey(nodes, key)
+		if !ok || !n.hasAction("press") || slices.Contains(n.States, "disabled") {
+			return false
+		}
+		target = n
+		return true
+	})
+	h.press(target)
+}
+
+func nodeTextWithin(nodes []autoNode, key string) string {
+	scope, ok := findByKey(nodes, key)
+	if !ok {
+		return ""
+	}
+	if scope.Label != "" {
+		return scope.Label
+	}
+	parents := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		parents[n.ID] = n.Parent
+	}
+	var parts []string
+	for _, n := range nodes {
+		if n.Label == "" {
+			continue
+		}
+		for id := n.Parent; id != ""; id = parents[id] {
+			if id == scope.ID {
+				parts = append(parts, n.Label)
+				break
+			}
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func hasNodeText(nodes []autoNode, substr string) bool {
 	for _, n := range nodes {
 		if strings.Contains(n.Label, substr) || strings.Contains(n.Value, substr) {
@@ -446,7 +506,6 @@ func collectTexts(nodes []autoNode) []string {
 
 func baseTestSettings(apiPort int) model.AppSettings {
 	s := model.DefaultSettings()
-	s.CoreType = model.CoreMihomo
 	s.ClashAPIHost = "127.0.0.1"
 	s.ClashAPIPort = apiPort
 	s.AutoStartCore = false
@@ -1007,13 +1066,13 @@ func TestE2EMihomoAttachedMemoryProxiesRulesAndSettings(t *testing.T) {
 	})
 }
 
-func TestE2ETUNColdStartResetAndGeoSource(t *testing.T) {
+func TestE2ETUNColdStartResetAndDownloadSource(t *testing.T) {
 	stopped := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(stopped.Close)
 
 	settings := baseTestSettings(stopped.Listener.Addr().(*net.TCPAddr).Port)
 	settings.TUNEnabled = true
-	settings.GeoSource = model.GeoSourceCN
+	settings.DownloadSource = model.DownloadSourceCN
 	h := launchE2EApp(t, settings)
 
 	h.waitUntil(5*time.Second, "overview renders canonical TUN Mode card without old relaunch banner", func(nodes []autoNode) bool {
@@ -1027,25 +1086,25 @@ func TestE2ETUNColdStartResetAndGeoSource(t *testing.T) {
 	}
 
 	h.pressKey("nav-settings")
-	h.waitUntil(5*time.Second, "settings renders Geo download source without custom URL block", func(nodes []autoNode) bool {
-		hasGeo := hasNodeText(nodes, "数据库下载源") && !hasNodeText(nodes, "自定义数据库下载源")
+	h.waitUntil(5*time.Second, "settings renders unified Download Source without legacy geo source block", func(nodes []autoNode) bool {
+		hasSource := hasNodeText(nodes, "资源下载源") && !hasNodeText(nodes, "数据库下载源") && !hasNodeText(nodes, "自定义数据库下载源")
 		if runtime.GOOS == "windows" {
 			_, hasInstall := findByKey(nodes, "svc-install")
-			return hasGeo && hasNodeText(nodes, "提权服务") && hasInstall
+			return hasSource && hasNodeText(nodes, "提权服务") && hasInstall
 		}
-		return hasGeo
+		return hasSource
 	})
 
 	for _, tc := range []struct {
 		label string
-		want  model.GeoSource
+		want  model.DownloadSource
 	}{
-		{"GitHub 直连", model.GeoSourceGitHub},
-		{"国内镜像", model.GeoSourceCN},
+		{"GitHub 直连", model.DownloadSourceGitHub},
+		{"国内镜像", model.DownloadSourceCN},
 	} {
-		h.pressLabelWithin("set-geo-source", tc.label)
-		h.waitUntil(5*time.Second, "persisted geo_source "+string(tc.want), func(_ []autoNode) bool {
-			return h.readSettings().GeoSource == tc.want
+		h.pressLabelWithin("set-download-source", tc.label)
+		h.waitUntil(5*time.Second, "persisted download_source "+string(tc.want), func(_ []autoNode) bool {
+			return h.readSettings().DownloadSource == tc.want
 		})
 	}
 }
@@ -1462,7 +1521,7 @@ func TestE2EExtensionScriptsWorkflow(t *testing.T) {
 		return hasNodeText(nodes, "e2e-global-ok")
 	})
 
-	// 8. Settings page persists configurable script timeout and sing-box switch shows Mihomo-only notice.
+	// 8. Settings page persists configurable script timeout.
 	h.pressKey("nav-settings")
 	h.waitUntil(5*time.Second, "script timeout input visible", func(nodes []autoNode) bool {
 		_, ok := findByKey(nodes, "script-timeout")
@@ -1473,13 +1532,324 @@ func TestE2EExtensionScriptsWorkflow(t *testing.T) {
 	h.waitUntil(5*time.Second, "script timeout persisted", func(_ []autoNode) bool {
 		return h.readSettings().ScriptTimeoutMs == 8000
 	})
+}
 
-	h.pressLabelWithin("set-core-type-seg", "sing-box")
-	h.waitUntil(5*time.Second, "core switched to sing-box", func(_ []autoNode) bool {
-		return h.readSettings().CoreType == model.CoreSingBox
+func buildE2EMihomoArchive(t *testing.T, payload []byte) (binName, assetName string, archiveBytes []byte) {
+	t.Helper()
+	binName = "mihomo"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	prefix := fmt.Sprintf("mihomo-%s-%s-v1.19.34", runtime.GOOS, runtime.GOARCH)
+	var buf bytes.Buffer
+	if runtime.GOOS == "windows" {
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create(binName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return binName, prefix + ".zip", buf.Bytes()
+	}
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return binName, prefix + ".gz", buf.Bytes()
+}
+
+func TestE2EDownloadSourceSwitchCancelsAndRestarts(t *testing.T) {
+	binName, assetName, archiveData := buildE2EMihomoArchive(t, []byte("e2e-mihomo-binary"))
+
+	var mirrorHang, directHang atomic.Bool
+	var mirrorCanceled, directCanceled atomic.Int32
+	mirrorStarted := make(chan struct{}, 8)
+	directStarted := make(chan struct{}, 8)
+
+	var mirrorSrv, directSrv *httptest.Server
+	serveMock := func(baseURL *string, hang *atomic.Bool, started chan struct{}, canceled *atomic.Int32) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if hang.Load() {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+				canceled.Add(1)
+				return
+			}
+			switch {
+			case r.URL.Path == "/latest":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"tag_name": "v1.19.34",
+					"assets": []map[string]any{{
+						"name":                 assetName,
+						"browser_download_url": *baseURL + "/asset/" + assetName,
+					}},
+				})
+			case strings.HasPrefix(r.URL.Path, "/asset/"):
+				_, _ = w.Write(archiveData)
+			case strings.HasPrefix(r.URL.Path, "/geo/"):
+				_, _ = w.Write([]byte("geo-data:" + filepath.Base(r.URL.Path)))
+			default:
+				http.NotFound(w, r)
+			}
+		}
+	}
+
+	var mirrorBase, directBase string
+	mirrorSrv = httptest.NewServer(serveMock(&mirrorBase, &mirrorHang, mirrorStarted, &mirrorCanceled))
+	t.Cleanup(mirrorSrv.Close)
+	mirrorBase = mirrorSrv.URL
+
+	directSrv = httptest.NewServer(serveMock(&directBase, &directHang, directStarted, &directCanceled))
+	t.Cleanup(directSrv.Close)
+	directBase = directSrv.URL
+
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(stopped.Close)
+
+	settings := baseTestSettings(stopped.Listener.Addr().(*net.TCPAddr).Port)
+	settings.DownloadSource = model.DownloadSourceCN
+	h := launchE2EAppWith(t, settings, e2eLaunchOptions{
+		extraEnv: []string{
+			"LIVERY_E2E_MIHOMO_MIRROR_URL=" + mirrorSrv.URL + "/latest",
+			"LIVERY_E2E_MIHOMO_DIRECT_URL=" + directSrv.URL + "/latest",
+			"LIVERY_E2E_GEO_MIRROR_BASE=" + mirrorSrv.URL + "/geo",
+			"LIVERY_E2E_GEO_DIRECT_BASE=" + directSrv.URL + "/geo",
+		},
 	})
+
+	h.pressKey("nav-settings")
+	h.waitUntil(5*time.Second, "settings download source rendered", func(nodes []autoNode) bool {
+		_, ok := findByKey(nodes, "set-download-source")
+		return ok
+	})
+
+	// 1. Mihomo download: CN Mirror stalls -> switch to GitHub Direct cancels CN immediately and completes via direct.
+	mirrorHang.Store(true)
+	directHang.Store(false)
+	h.pressKeyVisible("btn-install-core")
+	select {
+	case <-mirrorStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for CN mirror Mihomo download request")
+	}
+
+	h.pressLabelWithin("set-download-source", "GitHub 直连")
+	binPath := filepath.Join(h.dataDir, "bin", binName)
+	h.waitUntil(8*time.Second, "CN mirror canceled and GitHub direct Mihomo install completed", func(nodes []autoNode) bool {
+		btn, ok := findByKey(nodes, "btn-install-core")
+		if !ok || slices.Contains(btn.States, "disabled") {
+			return false
+		}
+		data, err := os.ReadFile(binPath)
+		return err == nil && string(data) == "e2e-mihomo-binary" && mirrorCanceled.Load() >= 1
+	})
+	if h.readSettings().DownloadSource != model.DownloadSourceGitHub {
+		t.Fatalf("expected persisted DownloadSource github, got %q", h.readSettings().DownloadSource)
+	}
+
+	// 2. GeoIP update: GitHub Direct stalls -> switch to CN Mirror cancels Direct immediately and completes via mirror.
+	mirrorHang.Store(false)
+	directHang.Store(true)
+	h.pressKeyVisible("btn-update-geo")
+	select {
+	case <-directStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for GitHub direct GeoIP download request")
+	}
+
+	h.pressLabelWithin("set-download-source", "国内镜像")
+	geoDir := core.GeoDataDir(h.dataDir)
+	h.waitUntil(8*time.Second, "GitHub direct GeoIP canceled and CN mirror GeoIP update completed", func(nodes []autoNode) bool {
+		if directCanceled.Load() < 1 || !hasNodeText(nodes, "4/4 就绪") {
+			return false
+		}
+		for _, name := range []string{"geoip.metadb", "geoip.dat", "geosite.dat", "GeoLite2-ASN.mmdb"} {
+			if _, err := os.Stat(filepath.Join(geoDir, name)); err != nil {
+				return false
+			}
+		}
+		return true
+	})
+	if h.readSettings().DownloadSource != model.DownloadSourceCN {
+		t.Fatalf("expected persisted DownloadSource cn, got %q", h.readSettings().DownloadSource)
+	}
+}
+
+func TestE2ESettingsDirtyStateAndFollowProfileValues(t *testing.T) {
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(stopped.Close)
+
+	settings := baseTestSettings(stopped.Listener.Addr().(*net.TCPAddr).Port)
+	h := launchE2EAppWith(t, settings, e2eLaunchOptions{
+		setupDataDir: func(dataDir string) {
+			pm, err := profile.NewManager(dataDir)
+			if err != nil {
+				t.Fatalf("seed profile manager: %v", err)
+			}
+			prof, ok := pm.ActiveProfile()
+			if !ok {
+				t.Fatal("expected seeded default profile")
+			}
+			explicitYAML := `proxies: []
+tcp-concurrent: true
+ipv6: false
+geodata-loader: standard
+dns:
+  enable: true
+  enhanced-mode: redir-host
+rules:
+  - MATCH,DIRECT
+`
+			if err := pm.WriteProfileRaw(prof.ID, []byte(explicitYAML)); err != nil {
+				t.Fatalf("seed active profile YAML: %v", err)
+			}
+		},
+	})
+
+	origPort := h.readSettings().MixedPort
+	h.pressKey("nav-settings")
+
+	// 1. Clean state: Apply buttons disabled, no unsaved hint, follow-profile badges display real values without "当前：".
+	h.waitUntil(5*time.Second, "clean settings with follow-profile badges", func(nodes []autoNode) bool {
+		coreBtn, hasCore := findByKey(nodes, "apply-core-settings")
+		tunBtn, hasTUN := findByKey(nodes, "apply-tun-settings")
+		return hasCore && hasTUN &&
+			slices.Contains(coreBtn.States, "disabled") &&
+			slices.Contains(tunBtn.States, "disabled") &&
+			!hasNodeText(nodes, "有未保存修改") &&
+			!hasNodeText(nodes, "当前：") &&
+			nodeTextWithin(nodes, "badge-eff-dns") == "redir-host" &&
+			nodeTextWithin(nodes, "badge-eff-tcp") == "开启" &&
+			nodeTextWithin(nodes, "badge-eff-ipv6") == "关闭" &&
+			nodeTextWithin(nodes, "badge-eff-geoloader") == "标准"
+	})
+
+	// 2. Mutate port -> dirty hint appears and Apply button enables (TUN button stays disabled); revert -> disabled again.
+	h.setValueKey("set-mixed-port", strconv.Itoa(origPort+7))
+	h.waitUntil(5*time.Second, "port dirty enables Apply button and shows unsaved chip", func(nodes []autoNode) bool {
+		coreBtn, hasCore := findByKey(nodes, "apply-core-settings")
+		tunBtn, hasTUN := findByKey(nodes, "apply-tun-settings")
+		_, hasHint := findByKey(nodes, "unsaved-core-ports")
+		return hasCore && hasTUN &&
+			!slices.Contains(coreBtn.States, "disabled") &&
+			slices.Contains(tunBtn.States, "disabled") &&
+			hasHint
+	})
+
+	h.setValueKey("set-mixed-port", strconv.Itoa(origPort))
+	h.waitUntil(5*time.Second, "reverting port re-disables Apply button and hides unsaved chip", func(nodes []autoNode) bool {
+		coreBtn, hasCore := findByKey(nodes, "apply-core-settings")
+		_, hasHint := findByKey(nodes, "unsaved-core-ports")
+		return hasCore && slices.Contains(coreBtn.States, "disabled") && !hasHint
+	})
+
+	// 3. Edit TUN MTU -> scoped TUN Apply saves and returns to disabled.
+	h.setValueKey("set-tun-mtu", "1500")
+	h.waitUntil(5*time.Second, "TUN MTU dirty enables Apply TUN button", func(nodes []autoNode) bool {
+		tunBtn, ok := findByKey(nodes, "apply-tun-settings")
+		_, hasHint := findByKey(nodes, "unsaved-tun")
+		return ok && !slices.Contains(tunBtn.States, "disabled") && hasHint
+	})
+	h.pressKeyVisible("apply-tun-settings")
+	h.waitUntil(5*time.Second, "TUN MTU persisted and Apply TUN button re-disabled", func(nodes []autoNode) bool {
+		tunBtn, ok := findByKey(nodes, "apply-tun-settings")
+		_, hasHint := findByKey(nodes, "unsaved-tun")
+		return ok && slices.Contains(tunBtn.States, "disabled") && !hasHint && h.readSettings().TUNMTU == 1500
+	})
+
+	// 4. Enable Global Script overriding dns.enhanced-mode and ipv6 -> Settings badges reflect script overrides.
 	h.pressKey("nav-profiles")
-	h.waitUntil(5*time.Second, "profiles shows Mihomo-only notice in sing-box mode", func(nodes []autoNode) bool {
-		return hasNodeText(nodes, "仅 Mihomo 生效")
+	h.pressKey("global-script-edit")
+	h.waitUntil(5*time.Second, "script editor modal open", func(nodes []autoNode) bool {
+		_, ok := findByKey(nodes, "editor-view")
+		return ok
+	})
+	h.pressKey("editor-script-enable")
+	h.replaceEditorText(`function main(config) { config.ipv6 = true; config.dns = { enable: true, "enhanced-mode": "fake-ip" }; return config; }`)
+	h.pressKey("editor-save")
+	h.waitUntil(5*time.Second, "global script saved", func(nodes []autoNode) bool {
+		_, open := findByKey(nodes, "editor-view")
+		return !open && h.readSettings().GlobalScriptEnabled
+	})
+
+	h.pressKey("nav-settings")
+	h.waitUntil(5*time.Second, "settings badges reflect script overrides", func(nodes []autoNode) bool {
+		return nodeTextWithin(nodes, "badge-eff-dns") == "脚本: fake-ip" &&
+			nodeTextWithin(nodes, "badge-eff-ipv6") == "脚本: 开启" &&
+			nodeTextWithin(nodes, "badge-eff-tcp") == "开启"
+	})
+}
+
+func TestE2EMigrationReconcilesHostLocalState(t *testing.T) {
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(stopped.Close)
+	apiPort := stopped.Listener.Addr().(*net.TCPAddr).Port
+
+	// 1. Migrated config with LaunchAtLogin=true and missing custom paths auto-restores login and clears stale paths.
+	loginStateFile := filepath.Join(t.TempDir(), "login-state.txt")
+	missingCore := filepath.Join(t.TempDir(), "other-host", "mihomo.exe")
+	missingGeo := filepath.Join(t.TempDir(), "other-host-geo")
+
+	s1 := baseTestSettings(apiPort)
+	s1.LaunchAtLogin = true
+	s1.MihomoPath = missingCore
+	s1.GeoDataDir = missingGeo
+	h1 := launchE2EAppWith(t, s1, e2eLaunchOptions{
+		extraEnv: []string{
+			"LIVERY_E2E_LOGIN_INITIAL=false",
+			"LIVERY_E2E_LOGIN_STATE_FILE=" + loginStateFile,
+		},
+	})
+
+	h1.waitUntil(5*time.Second, "startup auto-restores login and clears missing host paths", func(_ []autoNode) bool {
+		persisted := h1.readSettings()
+		rawState, err := os.ReadFile(loginStateFile)
+		return err == nil &&
+			strings.TrimSpace(string(rawState)) == "true" &&
+			persisted.LaunchAtLogin &&
+			persisted.MihomoPath == "" &&
+			persisted.GeoDataDir == ""
+	})
+
+	h1.pressKey("nav-settings")
+	h1.waitUntil(5*time.Second, "settings UI reflects reconciled paths and active LaunchAtLogin", func(nodes []autoNode) bool {
+		loginNode, hasLogin := findByKey(nodes, "set-login")
+		corePathNode, hasCore := findByKey(nodes, "set-core-path")
+		geoDirNode, hasGeo := findByKey(nodes, "set-geo-dir")
+		return hasLogin && hasCore && hasGeo &&
+			slices.Contains(loginNode.States, "checked") &&
+			corePathNode.Value == "" &&
+			geoDirNode.Value == ""
+	})
+
+	// 2. When OS login registration fails on startup, LaunchAtLogin resets to false in both disk and UI.
+	s2 := baseTestSettings(apiPort)
+	s2.LaunchAtLogin = true
+	h2 := launchE2EAppWith(t, s2, e2eLaunchOptions{
+		extraEnv: []string{
+			"LIVERY_E2E_LOGIN_INITIAL=false",
+			"LIVERY_E2E_LOGIN_FAIL=1",
+		},
+	})
+
+	h2.waitUntil(5*time.Second, "failed OS login restore resets persisted LaunchAtLogin to false", func(_ []autoNode) bool {
+		return !h2.readSettings().LaunchAtLogin
+	})
+	h2.pressKey("nav-settings")
+	h2.waitUntil(5*time.Second, "settings UI reflects reset LaunchAtLogin switch", func(nodes []autoNode) bool {
+		loginNode, ok := findByKey(nodes, "set-login")
+		return ok && !slices.Contains(loginNode.States, "checked")
 	})
 }

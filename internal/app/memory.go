@@ -36,7 +36,7 @@ func sampleCoreProcessMemory(info model.CoreInfo, apiPort int) int64 {
 func isKnownCoreExecutable(name, configuredPath string) bool {
 	base := strings.ToLower(strings.TrimSpace(filepath.Base(name)))
 	switch base {
-	case "mihomo", "mihomo.exe", "clash-meta", "clash-meta.exe", "sing-box", "sing-box.exe":
+	case "mihomo", "mihomo.exe", "clash-meta", "clash-meta.exe":
 		return true
 	}
 	if cfg := strings.TrimSpace(configuredPath); cfg != "" {
@@ -45,7 +45,7 @@ func isKnownCoreExecutable(name, configuredPath string) bool {
 	return false
 }
 
-// isManagedCoreExecutablePath reports whether exePath points to a mihomo or sing-box
+// isManagedCoreExecutablePath reports whether exePath points to a Mihomo
 // binary owned by Livery (under binDir or matching the configured core binary path).
 func isManagedCoreExecutablePath(exePath, binDir, configuredPath string) bool {
 	exePath = strings.TrimSpace(exePath)

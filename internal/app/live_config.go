@@ -21,10 +21,6 @@ func (a *App) ApplyProfileChanges() {
 		a.Notify(a.Tr("已保存，下次由 Livery 启动核心时生效", "Saved for the next Livery-managed start"))
 		return
 	}
-	if a.CoreInfo.CoreType != model.CoreMihomo {
-		go a.RestartCore()
-		return
-	}
 	client, session, id := a.APIClient(), a.CoreInfo.StartedAt, a.SettingsData.ActiveProfileID
 	go func() {
 		if err := a.reloadProfile(client, session, id); err != nil {
@@ -59,10 +55,13 @@ func (a *App) reloadProfile(client *clashapi.Client, session time.Time, profileI
 // port before the listener has moved.
 func (a *App) ApplyInbound(field string) {
 	want := a.SettingsData
-	if a.CoreInfo.Status != model.CoreRunning || model.NormalizeCoreType(want.CoreType) != model.CoreMihomo {
+	if a.CoreInfo.Status != model.CoreRunning {
 		a.ApplySettings(true)
-		if field == "mixed-port" && want.SystemProxyEnabled {
-			go a.syncMixedPort()
+		if field == "mixed-port" {
+			a.Notify(a.Tr("端口与核心设置已保存", "Core port & API settings saved"))
+			if want.SystemProxyEnabled {
+				go a.syncMixedPort()
+			}
 		}
 		return
 	}

@@ -57,6 +57,28 @@ func TagChip[V ui.StringValue](p theme.Palette, ts theme.TypeScale, label V) ui.
 	})
 }
 
+// TintedChipLook holds the label and colors for a compact dotless micro badge.
+type TintedChipLook struct {
+	Label  string
+	Bg, Fg s.Color
+}
+
+// LiveTintedChip renders a compact dotless micro badge whose label and colors follow look.
+func LiveTintedChip(ts theme.TypeScale, look func() TintedChipLook) ui.Element {
+	return ui.Box().Style(
+		s.Background(func() s.Color { return look().Bg }),
+		s.Radius(theme.RadiusSM),
+		s.Padding(2, 6),
+	).Children(func() {
+		ui.Text(func() string { return look().Label }).Style(
+			s.FontSize(ts.XS),
+			s.FontWeight(s.Medium),
+			s.TextColor(func() s.Color { return look().Fg }),
+			s.SingleLine(true),
+		)
+	})
+}
+
 // LatencyColors returns the badge background and foreground colors for a delay measurement.
 func LatencyColors(p theme.Palette, delay int, testing bool) (s.Color, s.Color) {
 	if testing || delay < 0 {

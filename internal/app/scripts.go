@@ -117,10 +117,6 @@ func (a *App) SetGlobalScriptEnabled(enabled bool) {
 	if a.SavingScript || a.IsCoreBusy() {
 		return
 	}
-	if model.NormalizeCoreType(a.SettingsData.CoreType) != model.CoreMihomo {
-		a.Notify(a.Tr("扩展脚本仅在 Mihomo 核心模式下生效", "Extension scripts only apply in Mihomo mode"))
-		return
-	}
 	a.SavingScript = true
 	coreInfo := a.CoreInfo
 	client := a.APIClient()
@@ -131,14 +127,14 @@ func (a *App) SetGlobalScriptEnabled(enabled bool) {
 		var err error
 
 		var livePayload []byte
-		if coreInfo.Status == model.CoreRunning && !coreInfo.External && coreInfo.CoreType == model.CoreMihomo {
+		if coreInfo.Status == model.CoreRunning && !coreInfo.External {
 			livePayload, err = a.reloadMihomoWithRender(client, coreInfo.StartedAt, func() ([]byte, error) {
 				payload, rErr := a.PM.RenderActive(settings)
 				if rErr != nil {
 					return nil, rErr
 				}
 				if enabled && coreInfo.Found {
-					if cErr := a.checkCompiledConfig(settings.CoreType, payload); cErr != nil {
+					if cErr := a.checkCompiledConfig(payload); cErr != nil {
 						return nil, cErr
 					}
 				}
@@ -149,7 +145,7 @@ func (a *App) SetGlobalScriptEnabled(enabled bool) {
 				var checkPayload []byte
 				checkPayload, err = a.PM.RenderActive(settings)
 				if err == nil && coreInfo.Found {
-					err = a.checkCompiledConfig(settings.CoreType, checkPayload)
+					err = a.checkCompiledConfig(checkPayload)
 				}
 			}
 		}
@@ -173,6 +169,7 @@ func (a *App) SetGlobalScriptEnabled(enabled bool) {
 			}
 			a.SettingsData.GlobalScriptEnabled = enabled
 			a.ReloadRulesFromActiveProfile()
+			a.RefreshEffectiveFollowSettings()
 			if livePayload != nil {
 				a.forgetExitMeasures()
 			}
@@ -198,7 +195,6 @@ func (a *App) saveEditorScriptAsync() {
 
 	go func() {
 		settings := a.PM.Settings()
-		isMihomo := model.NormalizeCoreType(settings.CoreType) == model.CoreMihomo
 
 		var targetID string
 		var oldEnabled bool
@@ -225,12 +221,12 @@ func (a *App) saveEditorScriptAsync() {
 		if active, ok := a.PM.ActiveProfile(); ok {
 			activeID = active.ID
 		}
-		affectsActive := isMihomo && (kind == EditorGlobalScript || profileID == activeID) && (wantEnabled || oldEnabled)
-		runningManagedMihomo := coreInfo.Status == model.CoreRunning && !coreInfo.External && coreInfo.CoreType == model.CoreMihomo
+		affectsActive := (kind == EditorGlobalScript || profileID == activeID) && (wantEnabled || oldEnabled)
+		runningManagedMihomo := coreInfo.Status == model.CoreRunning && !coreInfo.External
 
 		// Always validate the candidate script as enabled (including disabled drafts) before persisting.
 		// When enabling/updating the active running Mihomo profile, the live-reload render below validates in one pass.
-		needSeparateDryRun := isMihomo && targetID != "" && !(affectsActive && wantEnabled && runningManagedMihomo)
+		needSeparateDryRun := targetID != "" && !(affectsActive && wantEnabled && runningManagedMihomo)
 		if needSeparateDryRun {
 			dryOpts := profile.RenderOptions{IncludeProbe: false, LogOutput: true}
 			on := true
@@ -244,7 +240,7 @@ func (a *App) saveEditorScriptAsync() {
 			var compiled []byte
 			compiled, err = a.PM.RenderProfileByID(targetID, settings, dryOpts)
 			if err == nil && coreInfo.Found {
-				err = a.checkCompiledConfig(settings.CoreType, compiled)
+				err = a.checkCompiledConfig(compiled)
 			}
 		}
 
@@ -263,7 +259,7 @@ func (a *App) saveEditorScriptAsync() {
 					return nil, rErr
 				}
 				if coreInfo.Found {
-					if cErr := a.checkCompiledConfig(settings.CoreType, payload); cErr != nil {
+					if cErr := a.checkCompiledConfig(payload); cErr != nil {
 						return nil, cErr
 					}
 				}
@@ -303,6 +299,7 @@ func (a *App) saveEditorScriptAsync() {
 				a.ShowEditorModal = false
 			}
 			a.ReloadRulesFromActiveProfile()
+			a.RefreshEffectiveFollowSettings()
 			if livePayload != nil {
 				a.forgetExitMeasures()
 			}
@@ -332,7 +329,7 @@ func (a *App) activateProfileLiveMihomo(id string) {
 				return nil, rErr
 			}
 			if coreFound {
-				if cErr := a.checkCompiledConfig(settings.CoreType, compiled); cErr != nil {
+				if cErr := a.checkCompiledConfig(compiled); cErr != nil {
 					return nil, cErr
 				}
 			}
@@ -352,6 +349,7 @@ func (a *App) activateProfileLiveMihomo(id string) {
 			}
 			a.SettingsData = a.PM.Settings()
 			a.ReloadRulesFromActiveProfile()
+			a.RefreshEffectiveFollowSettings()
 			a.forgetExitMeasures()
 			a.Notify(a.Tr("已切换配置", "Profile activated"))
 		})
@@ -363,13 +361,6 @@ func (a *App) activateProfileLiveMihomo(id string) {
 // toggle is automatically disabled (preserving its source) so updated node addresses still apply.
 func (a *App) applyRefreshedActiveProfile(updated model.Profile) {
 	settings := a.PM.Settings()
-	if model.NormalizeCoreType(settings.CoreType) != model.CoreMihomo {
-		if a.CM.Info().Status == model.CoreRunning {
-			go a.RestartCore()
-		}
-		return
-	}
-
 	info := a.CM.Info()
 	renderAndCheck := func(s model.AppSettings, profScriptOn bool) ([]byte, error) {
 		pOn := profScriptOn
@@ -384,7 +375,7 @@ func (a *App) applyRefreshedActiveProfile(updated model.Profile) {
 			return nil, err
 		}
 		if info.Found {
-			if err := a.checkCompiledConfig(s.CoreType, payload); err != nil {
+			if err := a.checkCompiledConfig(payload); err != nil {
 				return nil, err
 			}
 		}
@@ -440,7 +431,7 @@ func (a *App) applyRefreshedActiveProfile(updated model.Profile) {
 
 	var reloadErr error
 	reloaded := false
-	if info.Status == model.CoreRunning && !info.External && info.CoreType == model.CoreMihomo {
+	if info.Status == model.CoreRunning && !info.External {
 		a.coreOpMu.Lock()
 		cur := a.CM.Info()
 		if !a.shuttingDown.Load() && !cur.External && cur.Status == model.CoreRunning && cur.StartedAt == info.StartedAt {
@@ -457,6 +448,7 @@ func (a *App) applyRefreshedActiveProfile(updated model.Profile) {
 		a.SettingsData = a.PM.Settings()
 		a.Profiles = a.PM.Profiles()
 		a.ReloadRulesFromActiveProfile()
+		a.RefreshEffectiveFollowSettings()
 		if reloaded {
 			a.forgetExitMeasures()
 		}
@@ -491,12 +483,8 @@ func (a *App) reloadMihomoWithRender(client *clashapi.Client, session time.Time,
 	return payload, nil
 }
 
-func (a *App) checkCompiledConfig(coreType model.CoreType, compiled []byte) error {
-	pattern := "livery-check-*.yaml"
-	if model.NormalizeCoreType(coreType) == model.CoreSingBox {
-		pattern = "livery-check-*.json"
-	}
-	tmp, err := os.CreateTemp("", pattern)
+func (a *App) checkCompiledConfig(compiled []byte) error {
+	tmp, err := os.CreateTemp("", "livery-check-*.yaml")
 	if err != nil {
 		return err
 	}
@@ -513,16 +501,14 @@ func (a *App) checkCompiledConfig(coreType model.CoreType, compiled []byte) erro
 }
 
 func (a *App) activeEffectiveMixedPort(s model.AppSettings) int {
-	if model.NormalizeCoreType(s.CoreType) == model.CoreMihomo {
-		if p := int(a.activeMixedPort.Load()); p > 0 && p <= 65535 {
-			return p
-		}
+	if p := int(a.activeMixedPort.Load()); p > 0 && p <= 65535 {
+		return p
 	}
 	return effectiveMixedPort(s)
 }
 
 func (a *App) recordActiveMixedPort(compiled []byte, s model.AppSettings) {
-	if model.NormalizeCoreType(s.CoreType) != model.CoreMihomo || len(compiled) == 0 {
+	if len(compiled) == 0 {
 		return
 	}
 	port := profile.EffectiveMihomoMixedPort(compiled, s.MixedPort)

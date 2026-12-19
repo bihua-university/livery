@@ -19,7 +19,6 @@ func TestDownloadAndInspectGeoDatabases(t *testing.T) {
 
 	dataDir := t.TempDir()
 	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreMihomo
 	settings.GeoIPURL = srv.URL + "/geoip.dat"
 	settings.GeoSiteURL = srv.URL + "/geosite.dat"
 	settings.MMDBURL = srv.URL + "/geoip.metadb"
@@ -56,7 +55,6 @@ func TestCustomGeoDataDirAndDefaultCompatibility(t *testing.T) {
 	customDir := filepath.Join(t.TempDir(), "custom-geo")
 
 	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreMihomo
 	settings.GeoDataDir = customDir
 	settings.GeoIPURL = srv.URL + "/geoip.dat"
 	settings.GeoSiteURL = srv.URL + "/geosite.dat"
@@ -68,7 +66,7 @@ func TestCustomGeoDataDirAndDefaultCompatibility(t *testing.T) {
 	}
 
 	// Default-dir compatibility: a file present only in the default dir should still be discovered.
-	defaultMihomoDir := GeoDataDir(model.CoreMihomo, dataDir)
+	defaultMihomoDir := GeoDataDir(dataDir)
 	if err := os.MkdirAll(defaultMihomoDir, 0o755); err != nil {
 		t.Fatalf("mkdir default mihomo dir: %v", err)
 	}
@@ -115,11 +113,11 @@ func TestDownloadFileWithFallbackAndStartupEnsure(t *testing.T) {
 
 	// 1. Failing primary mirror falls back to secondary URL.
 	dest := filepath.Join(t.TempDir(), "geoip.metadb")
-	if err := downloadFileWithFallback(context.Background(), srv.Client(), []string{
-		srv.URL + "/mirror-down",
-		srv.URL + "/github-fallback",
+	if err := downloadCandidatesWithFallback(context.Background(), srv.Client(), nil, []model.DownloadCandidate{
+		{URL: srv.URL + "/mirror-down", Mirror: true},
+		{URL: srv.URL + "/github-fallback", Mirror: false},
 	}, dest); err != nil {
-		t.Fatalf("downloadFileWithFallback: %v", err)
+		t.Fatalf("downloadCandidatesWithFallback: %v", err)
 	}
 	if len(hits) != 2 || hits[0] != "/mirror-down" || hits[1] != "/github-fallback" {
 		t.Fatalf("expected mirror attempt then fallback, got %v", hits)
@@ -132,7 +130,6 @@ func TestDownloadFileWithFallbackAndStartupEnsure(t *testing.T) {
 	hits = nil
 	dataDir := t.TempDir()
 	settings := model.DefaultSettings()
-	settings.CoreType = model.CoreMihomo
 	settings.GeoDataMode = false
 	settings.MMDBURL = srv.URL + "/geoip.metadb"
 	settings.GeoIPURL = srv.URL + "/geoip.dat"

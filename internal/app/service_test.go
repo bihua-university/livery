@@ -215,3 +215,67 @@ func TestReconcileTUNOnStartupAndUninstallResetsTUN(t *testing.T) {
 		t.Fatal("expected TUNEnabled to be reset to false after uninstalling Core Service")
 	}
 }
+
+func TestServiceUpgradeAutoRestoresPausedTUN(t *testing.T) {
+	if core.IsElevated() {
+		t.Skip("test exercises non-elevated Core Service upgrade restore flow")
+	}
+
+	// 1. Outdated service pauses TUN on startup and auto-restores it upon InstallCoreService.
+	svc1 := &stubServiceBackend{
+		info: model.ServiceInfo{State: model.ServiceOutdated, Version: "0.1.7", BundledFound: true, BundledVersion: "0.2.0"},
+	}
+	a1, uiMu1 := newTestAppWithService(t, svc1)
+	s1 := a1.PM.Settings()
+	s1.TUNEnabled = true
+	if err := a1.PM.SaveSettings(s1); err != nil {
+		t.Fatal(err)
+	}
+	uiMu1.Lock()
+	a1.SettingsData.TUNEnabled = true
+	uiMu1.Unlock()
+
+	a1.reconcileHostLocalStateOnStartup()
+	waitAppCondition(t, "startup pauses TUN for outdated service", func() bool {
+		uiMu1.Lock()
+		defer uiMu1.Unlock()
+		return !a1.SettingsData.TUNEnabled
+	})
+
+	a1.InstallCoreService()
+	waitAppCondition(t, "TUN auto-restored after service upgrade", func() bool {
+		uiMu1.Lock()
+		defer uiMu1.Unlock()
+		return !a1.ServiceBusy && a1.ServiceInfo.State == model.ServiceRunning && a1.SettingsData.TUNEnabled
+	})
+	if !a1.PM.Settings().TUNEnabled {
+		t.Fatal("expected persisted TUNEnabled auto-restored to true after service upgrade")
+	}
+
+	// 2. Explicit user SetTUNMode(false) cancels pending restore so upgrade respects user choice.
+	svc2 := &stubServiceBackend{
+		info: model.ServiceInfo{State: model.ServiceOutdated, Version: "0.1.7", BundledFound: true, BundledVersion: "0.2.0"},
+	}
+	a2, uiMu2 := newTestAppWithService(t, svc2)
+	s2 := a2.PM.Settings()
+	s2.TUNEnabled = true
+	_ = a2.PM.SaveSettings(s2)
+	uiMu2.Lock()
+	a2.SettingsData.TUNEnabled = true
+	uiMu2.Unlock()
+
+	a2.reconcileHostLocalStateOnStartup()
+	uiMu2.Lock()
+	a2.SetTUNMode(false)
+	uiMu2.Unlock()
+
+	a2.InstallCoreService()
+	waitAppCondition(t, "service upgraded with explicit TUN off preserved", func() bool {
+		uiMu2.Lock()
+		defer uiMu2.Unlock()
+		return !a2.ServiceBusy && a2.ServiceInfo.State == model.ServiceRunning
+	})
+	if a2.SettingsData.TUNEnabled || a2.PM.Settings().TUNEnabled {
+		t.Fatal("expected TUNEnabled to stay false after explicit user toggle off")
+	}
+}

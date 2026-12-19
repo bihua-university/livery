@@ -57,9 +57,18 @@ func NewManager(dataDir string) (*Manager, error) {
 			m.settings.ActiveProfileID = p.ID
 			_ = m.SaveSettings(m.settings)
 		}
-	} else if m.settings.ActiveProfileID == "" {
-		m.settings.ActiveProfileID = m.profiles[0].ID
-		_ = m.SaveSettings(m.settings)
+	} else {
+		foundActive := false
+		for _, p := range m.profiles {
+			if p.ID == m.settings.ActiveProfileID {
+				foundActive = true
+				break
+			}
+		}
+		if !foundActive {
+			m.settings.ActiveProfileID = m.profiles[0].ID
+			_ = m.SaveSettings(m.settings)
+		}
 	}
 	return m, nil
 }
@@ -146,11 +155,8 @@ func (m *Manager) DataDir() string { return m.dataDir }
 // BinDir returns the directory where downloaded core binaries live.
 func (m *Manager) BinDir() string { return filepath.Join(m.dataDir, "bin") }
 
-// RuntimeConfigPath returns the path to the compiled runtime config (runtime.yaml or runtime.json).
+// RuntimeConfigPath returns the path to the compiled Mihomo runtime config (runtime.yaml).
 func (m *Manager) RuntimeConfigPath() string {
-	if model.NormalizeCoreType(m.Settings().CoreType) == model.CoreSingBox {
-		return filepath.Join(m.dataDir, "runtime.json")
-	}
 	return filepath.Join(m.dataDir, "runtime.yaml")
 }
 
@@ -247,12 +253,12 @@ func (m *Manager) SetActive(id string) error {
 	return m.saveSettingsLocked(s)
 }
 
-// ProfilePath returns the file path of a profile's raw JSON.
+// ProfilePath returns the file path of a profile's raw YAML.
 func (m *Manager) ProfilePath(p model.Profile) string {
 	return filepath.Join(m.dataDir, "profiles", p.FileName)
 }
 
-// ReadProfileRaw returns the raw JSON bytes of a profile.
+// ReadProfileRaw returns the raw YAML bytes of a profile.
 func (m *Manager) ReadProfileRaw(id string) ([]byte, error) {
 	p, ok := m.byID(id)
 	if !ok {
@@ -261,30 +267,18 @@ func (m *Manager) ReadProfileRaw(id string) ([]byte, error) {
 	return os.ReadFile(m.ProfilePath(p))
 }
 
-// WriteProfileRaw validates and saves raw JSON or YAML content for a profile.
+// WriteProfileRaw validates and saves raw YAML content for a profile.
 func (m *Manager) WriteProfileRaw(id string, content []byte) error {
 	trimmed := bytes.TrimSpace(content)
 	if len(trimmed) == 0 {
 		return errors.New("profile content cannot be empty")
 	}
-	format := "mihomo"
-	if trimmed[0] == '{' {
-		var check map[string]any
-		if err := json.Unmarshal(trimmed, &check); err != nil || check == nil {
-			if err != nil {
-				return fmt.Errorf("invalid JSON: %w", err)
-			}
-			return errors.New("invalid JSON object")
+	var check map[string]any
+	if err := yaml.Unmarshal(trimmed, &check); err != nil || check == nil {
+		if err != nil {
+			return fmt.Errorf("invalid YAML: %w", err)
 		}
-		format = "sing-box"
-	} else {
-		var check map[string]any
-		if err := yaml.Unmarshal(trimmed, &check); err != nil || check == nil {
-			if err != nil {
-				return fmt.Errorf("invalid YAML: %w", err)
-			}
-			return errors.New("invalid YAML mapping")
-		}
+		return errors.New("invalid YAML mapping")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -294,7 +288,6 @@ func (m *Manager) WriteProfileRaw(id string, content []byte) error {
 			if err := os.WriteFile(path, content, 0o644); err != nil {
 				return err
 			}
-			m.profiles[i].Format = format
 			m.profiles[i].UpdatedAt = time.Now()
 			m.profiles[i].LastError = ""
 			return m.saveProfilesLocked()
@@ -310,7 +303,6 @@ func (m *Manager) UpdateProfileMeta(updated model.Profile) error {
 	for i := range m.profiles {
 		if m.profiles[i].ID == updated.ID {
 			updated.FileName = m.profiles[i].FileName
-			updated.Format = m.profiles[i].Format
 			updated.ScriptEnabled = m.profiles[i].ScriptEnabled
 			m.profiles[i] = updated
 			return m.saveProfilesLocked()
@@ -341,32 +333,22 @@ func (m *Manager) SetDNSMode(id, mode string) error {
 	return fmt.Errorf("profile %q not found", id)
 }
 
-// CreateBlank creates a new valid starter profile matching the active core mode.
+// CreateBlank creates a new valid Mihomo starter profile.
 func (m *Manager) CreateBlank(name string) (model.Profile, error) {
 	if strings.TrimSpace(name) == "" {
 		name = "New Profile"
-	}
-	ct := model.NormalizeCoreType(m.Settings().CoreType)
-	ext := ".yaml"
-	format := "mihomo"
-	starter := defaultMihomoStarterConfig
-	if ct == model.CoreSingBox {
-		ext = ".json"
-		format = "sing-box"
-		starter = defaultStarterConfig
 	}
 	id := newID()
 	p := model.Profile{
 		ID:              id,
 		Name:            name,
 		Kind:            "local",
-		FileName:        id + ext,
-		Format:          format,
+		FileName:        id + ".yaml",
 		UpdatedAt:       time.Now(),
 		UpdateIntervalH: 24,
 		Override:        model.DefaultProfileOverride(),
 	}
-	if err := os.WriteFile(m.ProfilePath(p), []byte(starter), 0o644); err != nil {
+	if err := os.WriteFile(m.ProfilePath(p), []byte(defaultMihomoStarterConfig), 0o644); err != nil {
 		return model.Profile{}, err
 	}
 	m.mu.Lock()
@@ -376,13 +358,13 @@ func (m *Manager) CreateBlank(name string) (model.Profile, error) {
 	return p, err
 }
 
-// ImportLocal imports a local Mihomo/Clash YAML, sing-box JSON, or URI subscription file into the profile store.
+// ImportLocal imports a local Mihomo/Clash YAML or URI subscription file into the profile store.
 func (m *Manager) ImportLocal(name, srcPath string) (model.Profile, error) {
 	raw, err := os.ReadFile(srcPath)
 	if err != nil {
 		return model.Profile{}, err
 	}
-	data, format, ext, err := DetectAndNormalizeProfile(raw, m.Settings().CoreType)
+	data, err := DetectAndNormalizeProfile(raw)
 	if err != nil {
 		return model.Profile{}, err
 	}
@@ -395,8 +377,7 @@ func (m *Manager) ImportLocal(name, srcPath string) (model.Profile, error) {
 		ID:              id,
 		Name:            name,
 		Kind:            "local",
-		FileName:        id + ext,
-		Format:          format,
+		FileName:        id + ".yaml",
 		UpdatedAt:       time.Now(),
 		UpdateIntervalH: 24,
 		Override:        model.DefaultProfileOverride(),
@@ -411,7 +392,7 @@ func (m *Manager) ImportLocal(name, srcPath string) (model.Profile, error) {
 	return p, err
 }
 
-// ImportRemote downloads a remote subscription (Mihomo/Clash YAML, sing-box JSON, or Base64/URI) and saves it as a profile.
+// ImportRemote downloads a remote subscription (Mihomo/Clash YAML or Base64/URI) and saves it as a profile.
 func (m *Manager) ImportRemote(ctx context.Context, name, rawURL, userAgent string, useProxy bool) (model.Profile, error) {
 	cleaned := unwrapSubDeepLink(strings.TrimSpace(rawURL))
 	u, err := url.Parse(cleaned)
@@ -441,8 +422,6 @@ func (m *Manager) ImportRemote(ctx context.Context, name, rawURL, userAgent stri
 	if name == u.Host && res.name != "" {
 		p.Name = res.name
 	}
-	p.Format = res.format
-	p.FileName = id + res.ext
 	p.Usage = res.usage
 	p.UpdatedAt = time.Now()
 	if err := os.WriteFile(m.ProfilePath(p), res.body, 0o644); err != nil {
@@ -475,9 +454,8 @@ func (m *Manager) RefreshRemote(ctx context.Context, id string) (model.Profile, 
 				return m.profiles[i], err
 			}
 			oldPath := m.ProfilePath(m.profiles[i])
-			newFileName := m.profiles[i].ID + res.ext
+			newFileName := m.profiles[i].ID + ".yaml"
 			m.profiles[i].FileName = newFileName
-			m.profiles[i].Format = res.format
 			newPath := m.ProfilePath(m.profiles[i])
 			if wErr := os.WriteFile(newPath, res.body, 0o644); wErr != nil {
 				return m.profiles[i], wErr
@@ -507,7 +485,7 @@ func (m *Manager) Duplicate(id string) (model.Profile, error) {
 	}
 	ext := filepath.Ext(src.FileName)
 	if ext == "" {
-		ext = ".json"
+		ext = ".yaml"
 	}
 	cp := src
 	cp.ID = newID()
@@ -593,46 +571,45 @@ func (m *Manager) Render(prof model.Profile, raw []byte, settings model.AppSetti
 	if opts.IncludeProbe {
 		probe = m.ExitProbe()
 	}
-	var scripts mihomoScripts
-	if model.NormalizeCoreType(settings.CoreType) == model.CoreMihomo {
-		scripts.TimeoutMs = settings.ScriptTimeoutMs
-		if opts.LogOutput {
-			m.mu.RLock()
-			scripts.OnLog = m.scriptLog
-			m.mu.RUnlock()
-		}
-		globalOn := settings.GlobalScriptEnabled
-		if opts.GlobalEnabled != nil {
-			globalOn = *opts.GlobalEnabled
-		}
-		if globalOn {
-			if opts.GlobalSource != nil {
-				scripts.GlobalSource = *opts.GlobalSource
-			} else {
-				src, err := m.ReadGlobalScript()
-				if err != nil {
-					return nil, fmt.Errorf("read global script: %w", err)
-				}
-				scripts.GlobalSource = src
+	scripts := mihomoScripts{
+		TimeoutMs: settings.ScriptTimeoutMs,
+	}
+	if opts.LogOutput {
+		m.mu.RLock()
+		scripts.OnLog = m.scriptLog
+		m.mu.RUnlock()
+	}
+	globalOn := settings.GlobalScriptEnabled
+	if opts.GlobalEnabled != nil {
+		globalOn = *opts.GlobalEnabled
+	}
+	if globalOn {
+		if opts.GlobalSource != nil {
+			scripts.GlobalSource = *opts.GlobalSource
+		} else {
+			src, err := m.ReadGlobalScript()
+			if err != nil {
+				return nil, fmt.Errorf("read global script: %w", err)
 			}
-		}
-		profileOn := prof.ScriptEnabled
-		if opts.ProfileEnabled != nil {
-			profileOn = *opts.ProfileEnabled
-		}
-		if profileOn {
-			if opts.ProfileSource != nil {
-				scripts.ProfileSource = *opts.ProfileSource
-			} else {
-				src, err := readOptionalScript(m.ProfileScriptPath(prof.ID))
-				if err != nil {
-					return nil, fmt.Errorf("read profile script: %w", err)
-				}
-				scripts.ProfileSource = src
-			}
+			scripts.GlobalSource = src
 		}
 	}
-	return compileForCore(raw, prof, settings, probe, scripts)
+	profileOn := prof.ScriptEnabled
+	if opts.ProfileEnabled != nil {
+		profileOn = *opts.ProfileEnabled
+	}
+	if profileOn {
+		if opts.ProfileSource != nil {
+			scripts.ProfileSource = *opts.ProfileSource
+		} else {
+			src, err := readOptionalScript(m.ProfileScriptPath(prof.ID))
+			if err != nil {
+				return nil, fmt.Errorf("read profile script: %w", err)
+			}
+			scripts.ProfileSource = src
+		}
+	}
+	return compileMihomo(raw, prof, settings, probe, scripts)
 }
 
 // RenderProfileByID compiles a stored profile by ID without writing runtime config.
@@ -672,11 +649,9 @@ func (m *Manager) ActiveRules() []model.RuleEntry {
 }
 
 type remoteFetchResult struct {
-	body   []byte
-	usage  model.SubscriptionInfo
-	name   string
-	format string
-	ext    string
+	body  []byte
+	usage model.SubscriptionInfo
+	name  string
 }
 
 func (m *Manager) fetchRemote(ctx context.Context, p model.Profile) (remoteFetchResult, error) {
@@ -695,11 +670,7 @@ func (m *Manager) fetchRemote(ctx context.Context, p model.Profile) (remoteFetch
 	}
 	ua := strings.TrimSpace(p.UserAgent)
 	if ua == "" {
-		if model.NormalizeCoreType(s.CoreType) == model.CoreSingBox {
-			ua = "sing-box 1.11.0 (Livery)"
-		} else {
-			ua = "mihomo/1.19.0 (clash.meta; Livery)"
-		}
+		ua = "mihomo/1.19.0 (clash.meta; Livery)"
 	}
 	req.Header.Set("User-Agent", ua)
 
@@ -715,16 +686,14 @@ func (m *Manager) fetchRemote(ctx context.Context, p model.Profile) (remoteFetch
 	if err != nil {
 		return remoteFetchResult{}, err
 	}
-	formatted, format, ext, err := DetectAndNormalizeProfile(body, s.CoreType)
+	formatted, err := DetectAndNormalizeProfile(body)
 	if err != nil {
 		return remoteFetchResult{}, err
 	}
 	return remoteFetchResult{
-		body:   formatted,
-		usage:  parseUserInfo(resp.Header.Get("Subscription-Userinfo")),
-		name:   parseContentDispositionName(resp.Header.Get("Content-Disposition")),
-		format: format,
-		ext:    ext,
+		body:  formatted,
+		usage: parseUserInfo(resp.Header.Get("Subscription-Userinfo")),
+		name:  parseContentDispositionName(resp.Header.Get("Content-Disposition")),
 	}, nil
 }
 
@@ -783,6 +752,18 @@ func (m *Manager) loadSettings() error {
 	s := model.DefaultSettings()
 	if err := json.Unmarshal(b, &s); err != nil {
 		return err
+	}
+	// Migrate legacy geo_source into unified download_source when download_source is absent.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err == nil {
+		if _, hasDownload := raw["download_source"]; !hasDownload {
+			if legacyGeo, ok := raw["geo_source"]; ok {
+				var src string
+				if json.Unmarshal(legacyGeo, &src) == nil && strings.TrimSpace(src) != "" {
+					s.DownloadSource = model.NormalizeDownloadSource(model.DownloadSource(src))
+				}
+			}
+		}
 	}
 	s = s.WithDefaults()
 	m.mu.Lock()
@@ -845,7 +826,7 @@ func unwrapSubDeepLink(raw string) string {
 	if err != nil {
 		return raw
 	}
-	if u.Scheme == "clash" || u.Scheme == "sing-box" {
+	if u.Scheme == "clash" {
 		if target := u.Query().Get("url"); target != "" {
 			return target
 		}

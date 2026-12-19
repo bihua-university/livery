@@ -65,7 +65,6 @@ const main = (config, profileName) => {
 	}
 
 	settings := mgr.Settings()
-	settings.CoreType = model.CoreMihomo
 	settings.MixedPort = 7890
 	settings.ClashAPIHost = "127.0.0.1"
 	settings.ClashAPIPort = 19090
@@ -150,16 +149,6 @@ const main = (config, profileName) => {
 	}
 	if intVal(cfgRestored["mixed-port"]) != 7890 || cfgRestored["tun"].(map[string]any)["stack"] != "mixed" {
 		t.Fatalf("expected original settings restored, got mixed-port=%v tun=%+v", cfgRestored["mixed-port"], cfgRestored["tun"])
-	}
-
-	// sing-box mode skips Mihomo extension scripts entirely.
-	settings.GlobalScriptEnabled = true
-	settings.CoreType = model.CoreSingBox
-	if err := mgr.WriteGlobalScript(`function main() { throw new Error("must not run in sing-box"); }`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.Render(prof, []byte(defaultStarterConfig), settings, RenderOptions{}); err != nil {
-		t.Fatalf("expected sing-box mode to skip extension scripts, got: %v", err)
 	}
 }
 
@@ -266,7 +255,6 @@ function main(config) {
 	}
 
 	settings := mgr.Settings()
-	settings.CoreType = model.CoreMihomo
 	settings.TUNEnabled = true
 	settings.TUNBypassPrivateRoute = true
 	settings.GlobalScriptEnabled = true

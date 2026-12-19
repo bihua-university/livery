@@ -66,17 +66,17 @@ func overviewAlerts(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		}
 		return alertNone
 	}), func(alert overviewAlert) {
-		coreName := a.CoreDisplayName()
 		switch alert {
 		case alertNoCore:
 			msg := live(a, func() string {
 				if a.InstallStatus != "" {
 					return a.InstallStatus
 				}
-				return fmt.Sprintf(a.Tr("您可以一键从 GitHub 下载最新版 %s 核心，或在设置中指定本地路径。", "Download the latest %s release automatically or set a custom binary path in Settings."), a.CoreDisplayName())
+				srcLabel := a.DownloadSourceLabel(a.SettingsData.DownloadSource)
+				return a.Tr("您可以一键通过"+srcLabel+"下载最新版 Mihomo 核心，或在设置中切换下载源或指定本地路径。", "Download the latest Mihomo release via "+srcLabel+", or switch Download Source / set a custom binary path in Settings.")
 			})
 			components.AlertBanner(p, ts,
-				fmt.Sprintf(a.Tr("未找到 %s 核心二进制文件", "%s core binary not found"), coreName),
+				a.Tr("未找到 Mihomo 核心二进制文件", "Mihomo core binary not found"),
 				msg, p.WarningSurface, p.Warning.Alpha(0.35), p.WarningSurfaceForeground, false,
 				func() {
 					components.PrimaryActionButton(p, ts, icons.Download, a.Tr("下载核心", "Install Core")).
@@ -89,7 +89,7 @@ func overviewAlerts(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			)
 		case alertCoreError:
 			components.AlertBanner(p, ts,
-				fmt.Sprintf(a.Tr("%s 启动或运行出错", "%s core error"), coreName),
+				a.Tr("Mihomo 启动或运行出错", "Mihomo core error"),
 				live(a, func() string { return a.CoreInfo.LastError }), p.DestructiveSurface, p.Destructive.Alpha(0.35), p.DestructiveSurfaceFg, true,
 				func() {
 					components.ActionButton(p, ts, icons.Play, a.Tr("重试启动", "Retry Start")).
@@ -159,7 +159,7 @@ func overviewHeroCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			components.LiveStatusChip(ts, live(a, func() components.ChipLook { return coreStatusChip(a, p) }))
 			ui.Spacer()
 			ui.Text(live(a, func() string {
-				label := a.CoreDisplayName()
+				label := "Mihomo"
 				if a.CoreInfo.Version != "" {
 					label += " v" + a.CoreInfo.Version
 				}

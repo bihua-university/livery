@@ -709,7 +709,7 @@ func overviewExitMapCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			caption := ui.Text(func() string {
 				a.Track()
 				if a.CoreInfo.Status != model.CoreRunning {
-					return a.CoreDisplayName() + a.Tr(" 核心未运行", " core is not running")
+					return a.Tr("Mihomo 核心未运行", "Mihomo core is not running")
 				}
 				return fmt.Sprintf(a.Tr("%d 个出口", "%d exits"), len(routes.Get()))
 			}).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true), s.Position(s.Absolute), s.Left(10), s.Bottom(8))

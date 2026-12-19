@@ -17,47 +17,43 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 )
 
-const (
-	singGeoIPURL   = "https://github.com/SagerNet/sing-geoip/releases/latest/download/geoip.db"
-	singGeoSiteURL = "https://github.com/SagerNet/sing-geosite/releases/latest/download/geosite.db"
-)
+var overrideGeoCandidates func(source model.DownloadSource, fileName, rawURL string) []model.DownloadCandidate
 
-// GeoDataDir returns the default directory where GeoIP/GeoSite databases are stored for coreType.
-func GeoDataDir(coreType model.CoreType, dataDir string) string {
-	if model.NormalizeCoreType(coreType) == model.CoreSingBox {
-		return dataDir
-	}
+// GeoDataDir returns the default directory where GeoIP/GeoSite databases are stored.
+func GeoDataDir(dataDir string) string {
 	return filepath.Join(dataDir, "mihomo")
 }
 
-// ResolveGeoDataDir returns customDir when non-empty, otherwise falling back to GeoDataDir(coreType, dataDir).
-func ResolveGeoDataDir(coreType model.CoreType, dataDir, customDir string) string {
+// ResolveGeoDataDir returns customDir when non-empty, otherwise falling back to GeoDataDir(dataDir).
+func ResolveGeoDataDir(dataDir, customDir string) string {
 	trimmed := strings.TrimSpace(customDir)
 	if trimmed != "" {
 		return filepath.Clean(trimmed)
 	}
-	return GeoDataDir(coreType, dataDir)
+	return GeoDataDir(dataDir)
 }
 
 // EffectiveGeoDataDir resolves the active GeoIP/GeoSite directory from settings and dataDir.
 func EffectiveGeoDataDir(settings model.AppSettings, dataDir string) string {
-	return ResolveGeoDataDir(settings.CoreType, dataDir, settings.GeoDataDir)
+	return ResolveGeoDataDir(dataDir, settings.GeoDataDir)
 }
 
 type geoTarget struct {
-	name string
-	urls []string
+	name       string
+	candidates []model.DownloadCandidate
+}
+
+func resolveGeoTargetCandidates(source model.DownloadSource, fileName, rawURL string) []model.DownloadCandidate {
+	if overrideGeoCandidates != nil {
+		if cands := overrideGeoCandidates(source, fileName, rawURL); len(cands) > 0 {
+			return cands
+		}
+	}
+	return model.ResolveGeoCandidates(source, rawURL)
 }
 
 func geoTargetsForSettings(settings model.AppSettings) []geoTarget {
-	ct := model.NormalizeCoreType(settings.CoreType)
-	src := model.NormalizeGeoSource(settings.GeoSource)
-	if ct == model.CoreSingBox {
-		return []geoTarget{
-			{name: "geoip.db", urls: model.ResolveGeoURLs(src, singGeoIPURL)},
-			{name: "geosite.db", urls: model.ResolveGeoURLs(src, singGeoSiteURL)},
-		}
-	}
+	src := model.NormalizeDownloadSource(settings.DownloadSource)
 
 	mmdbName := "geoip.metadb"
 	mmdbURL := strings.TrimSpace(settings.MMDBURL)
@@ -77,9 +73,9 @@ func geoTargetsForSettings(settings model.AppSettings) []geoTarget {
 		geositeURL = model.DefaultGeoSiteURL
 	}
 	return []geoTarget{
-		{name: mmdbName, urls: model.ResolveGeoURLs(src, mmdbURL)},
-		{name: "geoip.dat", urls: model.ResolveGeoURLs(src, geoipURL)},
-		{name: "geosite.dat", urls: model.ResolveGeoURLs(src, geositeURL)},
+		{name: mmdbName, candidates: resolveGeoTargetCandidates(src, mmdbName, mmdbURL)},
+		{name: "geoip.dat", candidates: resolveGeoTargetCandidates(src, "geoip.dat", geoipURL)},
+		{name: "geosite.dat", candidates: resolveGeoTargetCandidates(src, "geosite.dat", geositeURL)},
 		asnTarget(settings),
 	}
 }
@@ -88,15 +84,12 @@ func geoTargetsForSettings(settings model.AppSettings) []geoTarget {
 func asnTarget(settings model.AppSettings) geoTarget {
 	raw := cmp.Or(strings.TrimSpace(settings.ASNURL), model.DefaultASNURL)
 	return geoTarget{
-		name: "GeoLite2-ASN.mmdb",
-		urls: model.ResolveGeoURLs(settings.GeoSource, raw),
+		name:       "GeoLite2-ASN.mmdb",
+		candidates: resolveGeoTargetCandidates(settings.DownloadSource, "GeoLite2-ASN.mmdb", raw),
 	}
 }
 
 func startupGeoTargetsForSettings(settings model.AppSettings) []geoTarget {
-	if model.NormalizeCoreType(settings.CoreType) != model.CoreMihomo {
-		return nil
-	}
 	all := geoTargetsForSettings(settings)
 	if len(all) == 0 {
 		return nil
@@ -110,10 +103,10 @@ func startupGeoTargetsForSettings(settings model.AppSettings) []geoTarget {
 }
 
 // findGeoFile looks for the geodata file name in the effective GeoData directory, then the
-// core's default one, which a custom directory falls back to for compatibility.
+// default one, which a custom directory falls back to for compatibility.
 func findGeoFile(settings model.AppSettings, dataDir, name string) (string, os.FileInfo, bool) {
 	primaryDir := EffectiveGeoDataDir(settings, dataDir)
-	defaultDir := GeoDataDir(settings.CoreType, dataDir)
+	defaultDir := GeoDataDir(dataDir)
 	for _, dir := range []string{primaryDir, defaultDir} {
 		path := filepath.Join(dir, name)
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
@@ -127,7 +120,7 @@ func findGeoFile(settings model.AppSettings, dataDir, name string) (string, os.F
 }
 
 // InspectGeoFiles checks local GeoIP/GeoSite database files in the configured directory,
-// falling back to the default core GeoData directory for compatibility when a custom directory is set.
+// falling back to the default GeoData directory for compatibility when a custom directory is set.
 func InspectGeoFiles(settings model.AppSettings, dataDir string) []model.GeoFileStatus {
 	targets := geoTargetsForSettings(settings)
 	out := make([]model.GeoFileStatus, 0, len(targets))
@@ -143,6 +136,8 @@ func InspectGeoFiles(settings model.AppSettings, dataDir string) []model.GeoFile
 }
 
 // DownloadGeoDatabases downloads GeoIP/GeoSite databases atomically into the effective GeoData directory.
+// China mirrors connect directly (bypassing local proxy), while direct GitHub URLs route through the
+// local mixed port when useProxy is true. Cancellation via ctx aborts immediately without fallback.
 func DownloadGeoDatabases(ctx context.Context, settings model.AppSettings, dataDir string, useProxy bool, onProgress func(string)) ([]model.GeoFileStatus, error) {
 	if onProgress == nil {
 		onProgress = func(string) {}
@@ -152,19 +147,28 @@ func DownloadGeoDatabases(ctx context.Context, settings model.AppSettings, dataD
 		return nil, err
 	}
 
-	client := geoClient(settings, useProxy)
-	defer client.CloseIdleConnections()
+	directClient, proxyClient := newDownloadClients(settings.MixedPort, useProxy, 60*time.Second)
+	defer directClient.CloseIdleConnections()
+	if proxyClient != nil {
+		defer proxyClient.CloseIdleConnections()
+	}
 
 	targets := geoTargetsForSettings(settings)
 	var errs []string
 	downloaded := 0
 	for i, t := range targets {
-		if len(t.urls) == 0 {
+		if ctx.Err() != nil {
+			return InspectGeoFiles(settings, dataDir), ctx.Err()
+		}
+		if len(t.candidates) == 0 {
 			continue
 		}
 		onProgress(fmt.Sprintf("(%d/%d) Downloading %s...", i+1, len(targets), t.name))
 		dest := filepath.Join(dir, t.name)
-		if err := downloadFileWithFallback(ctx, client, t.urls, dest); err != nil {
+		if err := downloadCandidatesWithFallback(ctx, directClient, proxyClient, t.candidates, dest); err != nil {
+			if ctx.Err() != nil {
+				return InspectGeoFiles(settings, dataDir), ctx.Err()
+			}
 			errs = append(errs, fmt.Sprintf("%s: %v", t.name, err))
 			continue
 		}
@@ -182,8 +186,7 @@ func DownloadGeoDatabases(ctx context.Context, settings model.AppSettings, dataD
 }
 
 // EnsureStartupGeoDatabases pre-fetches missing GeoIP/GeoSite databases required for core startup
-// using the configured mirror source with automatic GitHub fallback. It performs no network I/O
-// when all required files are already present on disk.
+// using the configured Download Source. It performs no network I/O when all required files already exist.
 func EnsureStartupGeoDatabases(ctx context.Context, settings model.AppSettings, dataDir string, onProgress func(string)) (bool, error) {
 	if onProgress == nil {
 		onProgress = func(string) {}
@@ -191,7 +194,7 @@ func EnsureStartupGeoDatabases(ctx context.Context, settings model.AppSettings, 
 	required := startupGeoTargetsForSettings(settings)
 	var missing []geoTarget
 	for _, t := range required {
-		if _, _, ok := findGeoFile(settings, dataDir, t.name); !ok && len(t.urls) > 0 {
+		if _, _, ok := findGeoFile(settings, dataDir, t.name); !ok && len(t.candidates) > 0 {
 			missing = append(missing, t)
 		}
 	}
@@ -203,15 +206,21 @@ func EnsureStartupGeoDatabases(ctx context.Context, settings model.AppSettings, 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false, err
 	}
-	client := geoClient(settings, false)
-	defer client.CloseIdleConnections()
+	directClient, _ := newDownloadClients(0, false, 60*time.Second)
+	defer directClient.CloseIdleConnections()
 
 	var errs []string
 	downloaded := 0
 	for i, t := range missing {
+		if ctx.Err() != nil {
+			return downloaded > 0, ctx.Err()
+		}
 		onProgress(fmt.Sprintf("Preparing GeoData (%d/%d): %s", i+1, len(missing), t.name))
 		dest := filepath.Join(dir, t.name)
-		if err := downloadFileWithFallback(ctx, client, t.urls, dest); err != nil {
+		if err := downloadCandidatesWithFallback(ctx, directClient, nil, t.candidates, dest); err != nil {
+			if ctx.Err() != nil {
+				return downloaded > 0, ctx.Err()
+			}
 			errs = append(errs, fmt.Sprintf("%s: %v", t.name, err))
 			continue
 		}
@@ -224,8 +233,7 @@ func EnsureStartupGeoDatabases(ctx context.Context, settings model.AppSettings, 
 }
 
 // ASNDatabasePath returns where the ASN database is, "" while it is not there, looking where
-// InspectGeoFiles does. The exit map reads it whichever the core, though only Mihomo's geodata
-// updates bring it.
+// InspectGeoFiles does.
 func ASNDatabasePath(settings model.AppSettings, dataDir string) string {
 	if path, _, ok := findGeoFile(settings, dataDir, asnTarget(settings).name); ok {
 		return path
@@ -234,50 +242,74 @@ func ASNDatabasePath(settings model.AppSettings, dataDir string) string {
 }
 
 // DownloadASNDatabase downloads the ASN database alone, from settings.ASNURL, atomically into the
-// effective GeoData directory, through the mixed port when useProxy, and returns where it is.
+// effective GeoData directory, routing direct GitHub requests through the mixed port when useProxy.
 func DownloadASNDatabase(ctx context.Context, settings model.AppSettings, dataDir string, useProxy bool) (string, error) {
 	dir := EffectiveGeoDataDir(settings, dataDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	client := geoClient(settings, useProxy)
-	defer client.CloseIdleConnections()
+	directClient, proxyClient := newDownloadClients(settings.MixedPort, useProxy, 60*time.Second)
+	defer directClient.CloseIdleConnections()
+	if proxyClient != nil {
+		defer proxyClient.CloseIdleConnections()
+	}
 	target := asnTarget(settings)
 	path := filepath.Join(dir, target.name)
-	if err := downloadFileWithFallback(ctx, client, target.urls, path); err != nil {
+	if err := downloadCandidatesWithFallback(ctx, directClient, proxyClient, target.candidates, path); err != nil {
 		return "", err
 	}
 	return path, nil
 }
 
-// geoClient downloads geodata directly, or through the mixed port when useProxy.
-func geoClient(settings model.AppSettings, useProxy bool) *http.Client {
-	tr := &http.Transport{
-		Proxy: nil,
-		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 15 * time.Second,
+func newDownloadClients(mixedPort int, useProxy bool, timeout time.Duration) (direct *http.Client, proxied *http.Client) {
+	newClient := func(proxyURL *url.URL) *http.Client {
+		tr := &http.Transport{
+			Proxy: nil,
+			DialContext: (&net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+		}
+		if proxyURL != nil {
+			tr.Proxy = http.ProxyURL(proxyURL)
+		}
+		return &http.Client{Transport: tr, Timeout: timeout}
 	}
-	if useProxy && settings.MixedPort > 0 {
-		if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", settings.MixedPort)); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
+	direct = newClient(nil)
+	if useProxy && mixedPort > 0 {
+		if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", mixedPort)); err == nil {
+			proxied = newClient(pu)
 		}
 	}
-	return &http.Client{Transport: tr, Timeout: 60 * time.Second}
+	return direct, proxied
 }
 
-func downloadFileWithFallback(ctx context.Context, client *http.Client, urls []string, destPath string) error {
+func clientForCandidate(c model.DownloadCandidate, direct, proxied *http.Client) *http.Client {
+	if !c.Mirror && proxied != nil {
+		return proxied
+	}
+	return direct
+}
+
+func downloadCandidatesWithFallback(
+	ctx context.Context,
+	directClient, proxyClient *http.Client,
+	candidates []model.DownloadCandidate,
+	destPath string,
+) error {
 	var lastErr error
-	for _, rawURL := range urls {
+	for _, c := range candidates {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := downloadFileAtomic(ctx, client, rawURL, destPath)
+		err := downloadFileAtomic(ctx, clientForCandidate(c, directClient, proxyClient), c.URL, destPath)
 		if err == nil {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		lastErr = err
 	}
@@ -317,6 +349,10 @@ func downloadFileAtomic(ctx context.Context, client *http.Client, rawURL, destPa
 	if closeErr != nil {
 		_ = os.Remove(tmpPath)
 		return closeErr
+	}
+	if ctx.Err() != nil {
+		_ = os.Remove(tmpPath)
+		return ctx.Err()
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)

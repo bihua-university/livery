@@ -2,12 +2,10 @@ package app
 
 import (
 	"context"
-	"net/url"
 	"time"
 
 	"github.com/bihua-university/livery/internal/diagnostics"
 	"github.com/bihua-university/livery/internal/model"
-	"github.com/bihua-university/livery/internal/profile"
 )
 
 func (a *App) QualityChecking() bool { return a.qualityCancel != nil }
@@ -25,7 +23,7 @@ func (a *App) CheckQuality() {
 		return
 	}
 	port := a.SettingsData.MixedPort
-	client, info := a.APIClient(), a.CoreInfo
+	client := a.APIClient()
 	profileID := a.SettingsData.ActiveProfileID
 	ctx, cancel := context.WithCancel(context.Background())
 	a.qualityCancel = cancel
@@ -34,13 +32,7 @@ func (a *App) CheckQuality() {
 		run, stop := context.WithTimeout(ctx, 14*time.Second)
 		defer stop()
 		localIP := detectLocalIPv4()
-		var proxy *url.URL
-		var err error
-		if info.CoreType == model.CoreSingBox && !info.External {
-			proxy, err = profile.SingBoxProxyURL(info.RuntimePath)
-		} else {
-			proxy, err = client.ProxyURL(run, info.CoreType, port)
-		}
+		proxy, err := client.ProxyURL(run, port)
 		report := diagnostics.Report{CheckedAt: time.Now(), IPError: err}
 		if err == nil {
 			report = a.qualityChecker.Check(run, proxy)

@@ -125,7 +125,7 @@ func TestProxyURLUsesControllerListener(t *testing.T) {
 		t.Run(tc.config, func(t *testing.T) {
 			client, closeServer := newMockClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.config) }))
 			defer closeServer()
-			got, err := client.ProxyURL(context.Background(), model.CoreMihomo, 7890)
+			got, err := client.ProxyURL(context.Background(), 7890)
 			if tc.want == "" {
 				if err == nil {
 					t.Fatalf("unexpected fallback: %s", got)

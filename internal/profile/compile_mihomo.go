@@ -12,30 +12,9 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 )
 
-// CompileForCore compiles a profile (Mihomo/Clash YAML, sing-box JSON, or URI list)
-// into a ready-to-run configuration for settings.CoreType without mutating the source profile.
-// It opens no exit probe: what a core runs comes from Manager.RenderActive.
-func CompileForCore(raw []byte, prof model.Profile, settings model.AppSettings) ([]byte, error) {
-	return compileForCore(raw, prof, settings, model.ExitProbe{}, mihomoScripts{})
-}
-
-func compileForCore(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe, scripts mihomoScripts) ([]byte, error) {
-	if model.NormalizeCoreType(settings.CoreType) == model.CoreSingBox {
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 || trimmed[0] != '{' {
-			converted, _, err := ConvertToSingBox(raw)
-			if err != nil {
-				return nil, err
-			}
-			raw = converted
-		}
-		return compileSingBox(raw, prof, settings, probe)
-	}
-	return compileMihomo(raw, prof, settings, probe, scripts)
-}
-
-// CompileMihomo merges a raw Clash/Mihomo YAML (or sing-box JSON / URI) profile with
+// CompileMihomo merges a raw Clash/Mihomo YAML (or URI list) profile with
 // AppSettings, ProfileOverride, and CustomRules into a ready-to-run Mihomo YAML config.
+// It opens no exit probe: what a core runs comes from Manager.RenderActive.
 func CompileMihomo(raw []byte, prof model.Profile, settings model.AppSettings) ([]byte, error) {
 	return compileMihomo(raw, prof, settings, model.ExitProbe{}, mihomoScripts{})
 }
@@ -197,16 +176,16 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 	if geox == nil {
 		geox = map[string]any{}
 	}
-	if u := model.EffectiveGeoURL(settings.GeoSource, settings.GeoIPURL); u != "" {
+	if u := model.EffectiveGeoURL(settings.DownloadSource, settings.GeoIPURL); u != "" {
 		geox["geoip"] = u
 	}
-	if u := model.EffectiveGeoURL(settings.GeoSource, settings.GeoSiteURL); u != "" {
+	if u := model.EffectiveGeoURL(settings.DownloadSource, settings.GeoSiteURL); u != "" {
 		geox["geosite"] = u
 	}
-	if u := model.EffectiveGeoURL(settings.GeoSource, settings.MMDBURL); u != "" {
+	if u := model.EffectiveGeoURL(settings.DownloadSource, settings.MMDBURL); u != "" {
 		geox["mmdb"] = u
 	}
-	if u := model.EffectiveGeoURL(settings.GeoSource, settings.ASNURL); u != "" {
+	if u := model.EffectiveGeoURL(settings.DownloadSource, settings.ASNURL); u != "" {
 		geox["asn"] = u
 	}
 	if len(geox) > 0 {

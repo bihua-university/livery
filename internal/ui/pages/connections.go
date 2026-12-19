@@ -160,7 +160,7 @@ func connectionRuleButton(a *app.App, p theme.Palette, conn model.Connection) {
 			m.Separator()
 			m.Item(a.Tr("直连", "Direct")).OnClick(add("direct"))
 			for _, g := range a.OrderedGroups() {
-				if strings.ContainsAny(g.Name, ",\r\n") || (a.CoreInfo.CoreType == model.CoreSingBox && g.Name == "GLOBAL") {
+				if strings.ContainsAny(g.Name, ",\r\n") {
 					continue
 				}
 				m.Item(a.Tr("代理", "Proxy") + " · " + g.Name).OnClick(add(g.Name))

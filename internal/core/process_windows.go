@@ -7,8 +7,6 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
-
-	"github.com/bihua-university/livery/internal/model"
 )
 
 const (
@@ -178,9 +176,6 @@ func IsElevated() bool {
 	return r != 0 && elevation != 0
 }
 
-func binaryNames(coreType model.CoreType) []string {
-	if model.NormalizeCoreType(coreType) == model.CoreSingBox {
-		return []string{"sing-box.exe", "sing-box"}
-	}
+func binaryNames() []string {
 	return []string{"mihomo.exe", "mihomo", "clash-meta.exe", "clash-meta"}
 }

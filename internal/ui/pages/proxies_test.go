@@ -201,7 +201,6 @@ func TestFallbackGroupCanPinAndUnpinNodeInMihomo(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := pm.Settings()
-	s.CoreType = model.CoreMihomo
 	s.ClashAPIHost = "127.0.0.1"
 	s.ClashAPIPort = srv.Listener.Addr().(*net.TCPAddr).Port
 	if err := pm.SaveSettings(s); err != nil {

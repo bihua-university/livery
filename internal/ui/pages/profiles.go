@@ -51,19 +51,16 @@ func Profiles(a *app.App, p theme.Palette, ts theme.TypeScale) {
 type profileCardModel struct {
 	prof      model.Profile
 	active    bool
-	isMihomo  bool
 	canDelete bool
 	updated   string
 }
 
 func profileCards(a *app.App) []profileCardModel {
-	isMihomo := model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo
 	out := make([]profileCardModel, 0, len(a.Profiles))
 	for _, prof := range a.Profiles {
 		out = append(out, profileCardModel{
 			prof:      prof,
 			active:    prof.ID == a.SettingsData.ActiveProfileID,
-			isMihomo:  isMihomo,
 			canDelete: len(a.Profiles) > 1,
 			updated:   a.Tr("更新于 ", "Updated ") + components.FormatRelativeTime(prof.UpdatedAt, a.SettingsData.Language),
 		})
@@ -72,7 +69,6 @@ func profileCards(a *app.App) []profileCardModel {
 }
 
 func globalScriptBar(a *app.App, p theme.Palette, ts theme.TypeScale) {
-	isMihomo := live(a, func() bool { return model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo })
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Background(p.Card),
@@ -97,22 +93,14 @@ func globalScriptBar(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Text(a.Tr("全局扩展脚本", "Global Script")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
 				components.LiveStatusChip(ts, live(a, func() components.ChipLook {
-					switch {
-					case model.NormalizeCoreType(a.SettingsData.CoreType) != model.CoreMihomo:
-						return components.ChipLook{Label: a.Tr("仅 Mihomo 生效", "Mihomo only"), Bg: p.Tag, Fg: p.ForegroundSubtle, Dot: p.ForegroundSubtlest}
-					case a.SettingsData.GlobalScriptEnabled:
+					if a.SettingsData.GlobalScriptEnabled {
 						return components.ChipLook{Label: a.Tr("已启用", "Enabled"), Bg: p.SuccessSurface, Fg: p.SuccessSurfaceForeground, Dot: p.Success}
-					default:
-						return components.ChipLook{Label: a.Tr("未启用", "Disabled"), Bg: p.Tag, Fg: p.ForegroundSubtle, Dot: p.ForegroundSubtlest}
 					}
+					return components.ChipLook{Label: a.Tr("未启用", "Disabled"), Bg: p.Tag, Fg: p.ForegroundSubtle, Dot: p.ForegroundSubtlest}
 				}))
 			})
-			ui.Text(func() string {
-				if !isMihomo() {
-					return a.Tr("当前为 sing-box 核心模式，全局与单配置扩展脚本会自动跳过", "Extension scripts are skipped while sing-box core mode is active")
-				}
-				return a.Tr("通过 JavaScript main(config, profileName) 统一覆写 Mihomo 运行配置，关闭后还原原设置", "Transform Mihomo runtime configs via JavaScript main(config, profileName); disabling restores settings")
-			}).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+			ui.Text(a.Tr("通过 JavaScript main(config, profileName) 统一覆写 Mihomo 运行配置，关闭后还原原设置", "Transform Mihomo runtime configs via JavaScript main(config, profileName); disabling restores settings")).
+				Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 		})
 		ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
 			enabled, commit := components.Field(a, &a.SettingsData.GlobalScriptEnabled)
@@ -120,9 +108,9 @@ func globalScriptBar(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				OnChange(commit).
 				OnChange(a.Act(func() { a.SetGlobalScriptEnabled(a.SettingsData.GlobalScriptEnabled) })).
 				Label(a.Tr("启用全局扩展脚本", "Enable Global Script")).
-				Disabled(live(a, func() bool { return !isMihomo() || a.SavingScript || a.IsCoreBusy() }))
+				Disabled(live(a, func() bool { return a.SavingScript || a.IsCoreBusy() }))
 			components.ActionButton(p, ts, icons.Edit, a.Tr("编辑脚本", "Edit Script")).Key("global-script-edit").
-				Disabled(live(a, func() bool { return !isMihomo() || a.SavingScript })).
+				Disabled(live(a, func() bool { return a.SavingScript })).
 				OnClick(a.Act(a.OpenGlobalScriptEditor))
 		})
 	})
@@ -140,7 +128,7 @@ func profileCard(a *app.App, p theme.Palette, ts theme.TypeScale, m profileCardM
 			if m.active {
 				components.StatusChip(ts, a.Tr("使用中", "Active"), p.SuccessSurface, p.SuccessSurfaceForeground, p.Success)
 			}
-			if m.isMihomo && prof.ScriptEnabled {
+			if prof.ScriptEnabled {
 				components.StatusChip(ts, a.Tr("脚本", "Script"), p.ProgressSurface, p.ProgressSurfaceForeground, p.IconBlue)
 			}
 			kindLabel := a.Tr("本地", "Local")
@@ -181,11 +169,9 @@ func profileCard(a *app.App, p theme.Palette, ts theme.TypeScale, m profileCardM
 			components.IconActionButton(p, icons.Code, a.Tr("编辑配置", "Edit Config")).OnClick(a.Act(func() {
 				a.OpenProfileEditor(id)
 			}))
-			if m.isMihomo {
-				components.IconActionButton(p, icons.Edit, a.Tr("扩展脚本", "Profile Script")).Key("prof-script-" + id).OnClick(a.Act(func() {
-					a.OpenProfileScriptEditor(id)
-				}))
-			}
+			components.IconActionButton(p, icons.Edit, a.Tr("扩展脚本", "Profile Script")).Key("prof-script-" + id).OnClick(a.Act(func() {
+				a.OpenProfileScriptEditor(id)
+			}))
 			components.IconActionButton(p, icons.Sliders, a.Tr("覆写与属性", "Overrides & Info")).OnClick(a.Act(func() {
 				a.MetaDraft = prof
 				a.ShowMetaModal = true

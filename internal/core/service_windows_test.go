@@ -15,8 +15,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-
-	"github.com/bihua-university/livery/internal/model"
 )
 
 var (
@@ -145,7 +143,6 @@ func TestWindowsServiceBackendNamedPipeRoundTrip(t *testing.T) {
 	var gotLog string
 	logCh := make(chan struct{}, 1)
 	sess, err := backend.StartCore(ctx, ServiceStartRequest{
-		CoreType:   model.CoreMihomo,
 		BinaryPath: `C:\bin\mihomo.exe`,
 		ConfigPath: `C:\data\runtime.yaml`,
 		WorkDir:    `C:\data`,

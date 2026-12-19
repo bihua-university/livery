@@ -22,7 +22,7 @@ import (
 // ErrUnsupported indicates that the connected core's Clash API does not implement the requested endpoint.
 var ErrUnsupported = errors.New("clash api endpoint unsupported")
 
-// Client speaks to sing-box/mihomo Clash API HTTP endpoints.
+// Client speaks to Mihomo Clash API HTTP endpoints.
 type Client struct {
 	baseURL string
 	secret  string
@@ -151,35 +151,33 @@ func (c *Client) GetMode(ctx context.Context) (model.ProxyMode, error) {
 
 // ProxyURL returns the inbound address on the controller's host. Mihomo
 // reports active listeners, including ports preserved from imported profiles.
-func (c *Client) ProxyURL(ctx context.Context, coreType model.CoreType, configuredPort int) (*url.URL, error) {
+func (c *Client) ProxyURL(ctx context.Context, configuredPort int) (*url.URL, error) {
 	endpoint, err := url.Parse(c.baseURL)
 	if err != nil {
 		return nil, err
 	}
 	scheme, port := "http", configuredPort
-	if model.NormalizeCoreType(coreType) == model.CoreMihomo {
-		resp, err := c.do(ctx, http.MethodGet, "/configs", nil)
-		if err != nil {
-			return nil, err
-		}
-		var config struct {
-			Mixed *int `json:"mixed-port"`
-			HTTP  *int `json:"port"`
-			SOCKS *int `json:"socks-port"`
-		}
-		if err := decodeJSON(resp, &config); err != nil {
-			return nil, err
-		}
-		switch {
-		case config.Mixed != nil && *config.Mixed > 0:
-			port = *config.Mixed
-		case config.HTTP != nil && *config.HTTP > 0:
-			port = *config.HTTP
-		case config.SOCKS != nil && *config.SOCKS > 0:
-			scheme, port = "socks5", *config.SOCKS
-		case config.Mixed != nil || config.HTTP != nil || config.SOCKS != nil:
-			port = 0
-		}
+	resp, err := c.do(ctx, http.MethodGet, "/configs", nil)
+	if err != nil {
+		return nil, err
+	}
+	var config struct {
+		Mixed *int `json:"mixed-port"`
+		HTTP  *int `json:"port"`
+		SOCKS *int `json:"socks-port"`
+	}
+	if err := decodeJSON(resp, &config); err != nil {
+		return nil, err
+	}
+	switch {
+	case config.Mixed != nil && *config.Mixed > 0:
+		port = *config.Mixed
+	case config.HTTP != nil && *config.HTTP > 0:
+		port = *config.HTTP
+	case config.SOCKS != nil && *config.SOCKS > 0:
+		scheme, port = "socks5", *config.SOCKS
+	case config.Mixed != nil || config.HTTP != nil || config.SOCKS != nil:
+		port = 0
 	}
 	if port < 1 || port > 65535 {
 		return nil, fmt.Errorf("no active HTTP, mixed or SOCKS proxy port")
@@ -518,7 +516,7 @@ func (c *Client) GetRules(ctx context.Context) ([]model.RuleEntry, error) {
 	if err := decodeJSON(resp, &res); err != nil {
 		return nil, err
 	}
-	// sing-box lists the rule that routes the exit probe's entry to its group.
+	// Hide internal rules targeting the exit probe group.
 	return slices.DeleteFunc(res.Rules, func(r model.RuleEntry) bool { return isExitProbe(r.Proxy) }), nil
 }
 
@@ -581,7 +579,7 @@ func (c *Client) StreamLogs(ctx context.Context, level string, onLog func(model.
 			onLog(model.LogEntry{
 				Time:    time.Now(),
 				Level:   strings.ToLower(payload.Type),
-				Source:  "sing-box",
+				Source:  "mihomo",
 				Message: payload.Payload,
 			})
 		}

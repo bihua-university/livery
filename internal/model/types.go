@@ -28,20 +28,26 @@ const (
 	LangEN LanguageMode = "en"
 )
 
-// GeoSource selects how GitHub-hosted GeoIP/GeoSite databases are fetched.
-type GeoSource string
+// DownloadSource selects how GitHub-hosted Mihomo binaries and GeoIP/GeoSite databases are fetched.
+type DownloadSource string
 
 const (
-	GeoSourceCN     GeoSource = "cn"     // cdn.jsdmirror.com mirror with GitHub fallback
-	GeoSourceGitHub GeoSource = "github" // GitHub direct
+	DownloadSourceCN     DownloadSource = "cn"     // China mirrors with automatic GitHub fallback
+	DownloadSourceGitHub DownloadSource = "github" // GitHub direct only
 )
 
-// NormalizeGeoSource maps unknown or empty values to the default China mirror strategy.
-func NormalizeGeoSource(src GeoSource) GeoSource {
-	if GeoSource(strings.ToLower(strings.TrimSpace(string(src)))) == GeoSourceGitHub {
-		return GeoSourceGitHub
+// DownloadCandidate pairs a candidate download URL with whether it routes through a China mirror.
+type DownloadCandidate struct {
+	URL    string
+	Mirror bool
+}
+
+// NormalizeDownloadSource maps unknown or empty values to the default China mirror strategy.
+func NormalizeDownloadSource(src DownloadSource) DownloadSource {
+	if DownloadSource(strings.ToLower(strings.TrimSpace(string(src)))) == DownloadSourceGitHub {
+		return DownloadSourceGitHub
 	}
-	return GeoSourceCN
+	return DownloadSourceCN
 }
 
 const (
@@ -49,27 +55,68 @@ const (
 	metaRulesLatestPrefix  = "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/"
 )
 
-// ResolveGeoURLs returns ordered candidate download URLs for rawURL under source, falling back
-// to the original GitHub URL when using the cdn.jsdmirror.com mirror.
-func ResolveGeoURLs(source GeoSource, rawURL string) []string {
+var defaultGitHubReleaseMirrors = []string{
+	"https://gh-proxy.org/",
+	"https://ghfast.top/",
+}
+
+// ResolveGeoCandidates returns ordered candidate download targets for rawURL under source.
+// DownloadSourceCN prefers cdn.jsdmirror.com and falls back to GitHub; DownloadSourceGitHub
+// connects directly to GitHub only.
+func ResolveGeoCandidates(source DownloadSource, rawURL string) []DownloadCandidate {
 	raw := strings.TrimSpace(rawURL)
 	if raw == "" {
 		return nil
 	}
-	if NormalizeGeoSource(source) == GeoSourceGitHub {
-		return []string{raw}
+	if NormalizeDownloadSource(source) == DownloadSourceGitHub {
+		return []DownloadCandidate{{URL: raw, Mirror: false}}
 	}
 	if file, ok := extractMetaRulesFile(raw); ok {
-		return []string{
-			"https://cdn.jsdmirror.com/gh/MetaCubeX/meta-rules-dat@release/" + file,
-			raw,
+		return []DownloadCandidate{
+			{URL: "https://cdn.jsdmirror.com/gh/MetaCubeX/meta-rules-dat@release/" + file, Mirror: true},
+			{URL: raw, Mirror: false},
 		}
 	}
-	return []string{raw}
+	return []DownloadCandidate{{URL: raw, Mirror: false}}
 }
 
-// EffectiveGeoURL returns the primary URL to emit in core configs (e.g. Mihomo geox-url).
-func EffectiveGeoURL(source GeoSource, rawURL string) string {
+// ResolveGeoURLs returns ordered candidate download URLs for rawURL under source.
+func ResolveGeoURLs(source DownloadSource, rawURL string) []string {
+	cands := ResolveGeoCandidates(source, rawURL)
+	if len(cands) == 0 {
+		return nil
+	}
+	out := make([]string, len(cands))
+	for i, c := range cands {
+		out[i] = c.URL
+	}
+	return out
+}
+
+// ResolveGitHubReleaseCandidates returns ordered candidate targets for a GitHub API or release
+// asset URL under source. DownloadSourceCN tries built-in China mirrors first and falls back to
+// GitHub direct; DownloadSourceGitHub uses the direct GitHub URL only.
+func ResolveGitHubReleaseCandidates(source DownloadSource, rawURL string) []DownloadCandidate {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return nil
+	}
+	if NormalizeDownloadSource(source) == DownloadSourceGitHub {
+		return []DownloadCandidate{{URL: raw, Mirror: false}}
+	}
+	if strings.HasPrefix(raw, "https://api.github.com/") || strings.HasPrefix(raw, "https://github.com/") {
+		out := make([]DownloadCandidate, 0, len(defaultGitHubReleaseMirrors)+1)
+		for _, prefix := range defaultGitHubReleaseMirrors {
+			out = append(out, DownloadCandidate{URL: prefix + raw, Mirror: true})
+		}
+		out = append(out, DownloadCandidate{URL: raw, Mirror: false})
+		return out
+	}
+	return []DownloadCandidate{{URL: raw, Mirror: false}}
+}
+
+// EffectiveGeoURL returns the primary URL to emit in Mihomo configs (e.g. geox-url).
+func EffectiveGeoURL(source DownloadSource, rawURL string) string {
 	urls := ResolveGeoURLs(source, rawURL)
 	if len(urls) == 0 {
 		return ""
@@ -97,33 +144,7 @@ const (
 	CloseQuit   CloseAction = "quit"
 )
 
-// CoreType selects the proxy core engine backend (mihomo or sing-box).
-type CoreType string
-
-const (
-	CoreMihomo  CoreType = "mihomo"
-	CoreSingBox CoreType = "sing-box"
-)
-
-// NormalizeCoreType normalizes persisted or user-supplied core identifiers, defaulting to CoreMihomo.
-func NormalizeCoreType(ct CoreType) CoreType {
-	switch ct {
-	case CoreSingBox, "singbox":
-		return CoreSingBox
-	default:
-		return CoreMihomo
-	}
-}
-
-// CoreDisplayName returns the human-readable name for a CoreType.
-func CoreDisplayName(ct CoreType) string {
-	if NormalizeCoreType(ct) == CoreSingBox {
-		return "sing-box"
-	}
-	return "Mihomo"
-}
-
-// ProxyMode mirrors sing-box / Clash routing modes.
+// ProxyMode mirrors Mihomo / Clash routing modes.
 type ProxyMode string
 
 const (
@@ -132,7 +153,7 @@ const (
 	ModeDirect ProxyMode = "direct"
 )
 
-// CustomRule defines a user-managed routing rule injected into the compiled sing-box config.
+// CustomRule defines a user-managed routing rule injected into the compiled Mihomo config.
 type CustomRule struct {
 	ID             string `json:"id"`
 	Enabled        bool   `json:"enabled"`
@@ -169,7 +190,7 @@ type SubscriptionInfo struct {
 	Expire   int64 `json:"expire"` // unix seconds, 0 if unknown
 }
 
-// Profile represents a local or remote sing-box configuration profile.
+// Profile represents a local or remote Mihomo configuration profile.
 type Profile struct {
 	ID              string           `json:"id"`
 	Name            string           `json:"name"`
@@ -180,7 +201,6 @@ type Profile struct {
 	UpdateIntervalH int              `json:"update_interval_h"`
 	UseProxyUpdate  bool             `json:"use_proxy_update"`
 	FileName        string           `json:"file_name"`
-	Format          string           `json:"format,omitempty"` // "mihomo" (yaml) or "sing-box" (json)
 	UpdatedAt       time.Time        `json:"updated_at"`
 	Usage           SubscriptionInfo `json:"usage"`
 	Override        ProfileOverride  `json:"override"`
@@ -191,10 +211,8 @@ type Profile struct {
 // AppSettings stores persistent client settings.
 type AppSettings struct {
 	// Proxy core & inbound settings
-	CoreType           CoreType `json:"core_type"`
-	CorePath           string   `json:"core_path"`   // sing-box binary path
-	MihomoPath         string   `json:"mihomo_path"` // mihomo binary path
-	AutoStartCore      bool     `json:"auto_start_core"`
+	MihomoPath         string `json:"mihomo_path"` // custom Mihomo binary path or directory
+	AutoStartCore      bool   `json:"auto_start_core"`
 	ClashAPIHost       string   `json:"clash_api_host"`
 	ClashAPIPort       int      `json:"clash_api_port"`
 	ClashAPISecret     string   `json:"clash_api_secret"`
@@ -237,9 +255,9 @@ type AppSettings struct {
 	CloseAction     CloseAction  `json:"close_action"`
 	ActiveProfileID string       `json:"active_profile_id"`
 
-	// GeoIP / GeoSite database settings
-	GeoSource          GeoSource `json:"geo_source"`
-	GeoDataMode        bool      `json:"geodata_mode"`
+	// Resource downloads & GeoIP / GeoSite database settings
+	DownloadSource     DownloadSource `json:"download_source"`
+	GeoDataMode        bool           `json:"geodata_mode"`
 	GeoDataDir         string    `json:"geo_data_dir"`
 	GeoAutoUpdate      bool      `json:"geo_auto_update"`
 	GeoUpdateIntervalH int       `json:"geo_update_interval_h"`
@@ -261,8 +279,7 @@ type AppSettings struct {
 const ExitProbeGroup = "LIVERY-PROBE"
 
 // ExitProbeDirect is the member of ExitProbeGroup that leaves directly from the core, which TUN
-// does not capture: pointed at it, the probe measures where this device is. Mihomo has it built
-// in; sing-box configs are given an outbound of that tag.
+// does not capture: pointed at it, the probe measures where this device is.
 const ExitProbeDirect = "DIRECT"
 
 // ExitProbeHost is the address the exit probe's entry listens on: the loopback only.
@@ -285,28 +302,6 @@ func (p ExitProbe) URL() *url.URL {
 	}
 }
 
-// CorePathFor returns the configured custom binary path for the specified core type.
-func (s AppSettings) CorePathFor(ct CoreType) string {
-	if NormalizeCoreType(ct) == CoreSingBox {
-		return s.CorePath
-	}
-	return s.MihomoPath
-}
-
-// ActiveCorePath returns the configured custom binary path for the active core type.
-func (s AppSettings) ActiveCorePath() string {
-	return s.CorePathFor(s.CoreType)
-}
-
-// SetCorePathFor updates the custom binary path for the specified core type.
-func (s *AppSettings) SetCorePathFor(ct CoreType, path string) {
-	if NormalizeCoreType(ct) == CoreSingBox {
-		s.CorePath = path
-		return
-	}
-	s.MihomoPath = path
-}
-
 const (
 	DefaultClashAPIHost       = "127.0.0.1"
 	DefaultClashAPIPort       = 9090
@@ -318,7 +313,7 @@ const (
 	MaxScriptTimeoutMs        = 30000
 	DefaultTUNStack           = "mixed"
 	DefaultTUNMTU             = 9000
-	DefaultTUNInterfaceName   = "sing-tun"
+	DefaultTUNInterfaceName   = "livery-tun"
 
 	DefaultGeoIPURL   = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
 	DefaultGeoSiteURL = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
@@ -326,11 +321,10 @@ const (
 	DefaultASNURL     = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb"
 )
 
-// DefaultSettings returns sane Clash-Verge-like defaults with mihomo as the default core.
+// DefaultSettings returns sane default client settings for Mihomo.
 func DefaultSettings() AppSettings {
 	return AppSettings{
 		FlushDNSOnNetworkChange: true,
-		CoreType:                CoreMihomo,
 		ClashAPIHost:            DefaultClashAPIHost,
 		ClashAPIPort:            DefaultClashAPIPort,
 		MixedPort:               DefaultMixedPort,
@@ -350,7 +344,7 @@ func DefaultSettings() AppSettings {
 		TUNStrictRoute:          true,
 		TUNBypassPrivateRoute:   true,
 		TUNInterfaceName:        DefaultTUNInterfaceName,
-		GeoSource:               GeoSourceCN,
+		DownloadSource:          DownloadSourceCN,
 		GeoDataMode:             false,
 		GeoAutoUpdate:           false,
 		GeoUpdateIntervalH:      24,
@@ -369,7 +363,6 @@ func DefaultSettings() AppSettings {
 // WithDefaults fills zero or out-of-range settings fields with values from DefaultSettings.
 func (s AppSettings) WithDefaults() AppSettings {
 	def := DefaultSettings()
-	s.CoreType = NormalizeCoreType(s.CoreType)
 	s.ClashAPIHost = cmp.Or(s.ClashAPIHost, def.ClashAPIHost)
 	if s.ClashAPIPort <= 0 {
 		s.ClashAPIPort = def.ClashAPIPort
@@ -396,7 +389,7 @@ func (s AppSettings) WithDefaults() AppSettings {
 	s.Language = cmp.Or(s.Language, def.Language)
 	s.CloseAction = cmp.Or(s.CloseAction, def.CloseAction)
 	s.ProxyMode = cmp.Or(s.ProxyMode, def.ProxyMode)
-	s.GeoSource = NormalizeGeoSource(s.GeoSource)
+	s.DownloadSource = NormalizeDownloadSource(s.DownloadSource)
 	if s.GeoUpdateIntervalH <= 0 {
 		s.GeoUpdateIntervalH = def.GeoUpdateIntervalH
 	}
@@ -419,7 +412,7 @@ type GeoFileStatus struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// CoreStatus describes the lifecycle state of the sing-box core process.
+// CoreStatus describes the lifecycle state of the Mihomo core process.
 type CoreStatus string
 
 const (
@@ -451,9 +444,8 @@ type ServiceInfo struct {
 	LastError       string       `json:"last_error"`
 }
 
-// CoreInfo holds runtime status & binary discovery info for the active core.
+// CoreInfo holds runtime status & binary discovery info for Mihomo.
 type CoreInfo struct {
-	CoreType         CoreType   `json:"core_type"`
 	Status           CoreStatus `json:"status"`
 	Version          string     `json:"version"`
 	BinaryPath       string     `json:"binary_path"`
@@ -535,7 +527,7 @@ type RuleEntry struct {
 	Size    int    `json:"size,omitempty"`
 }
 
-// LogEntry represents a single sing-box or app log line.
+// LogEntry represents a single Mihomo or app log line.
 type LogEntry struct {
 	Time    time.Time `json:"time"`
 	Level   string    `json:"level"` // info, warning, error, debug, trace

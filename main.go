@@ -68,7 +68,7 @@ func main() {
 
 	s0 := pm.Settings()
 	var controller *app.App
-	cm := core.NewManagerWithConfig(s0.CoreType, s0.ActiveCorePath(), s0.GeoDataDir, pm.BinDir(), pm.DataDir(),
+	cm := core.NewManagerWithConfig(s0.MihomoPath, s0.GeoDataDir, pm.BinDir(), pm.DataDir(),
 		func(info model.CoreInfo) {
 			if controller != nil {
 				controller.OnCoreState(info)
@@ -83,6 +83,12 @@ func main() {
 	controller = app.New(pm, cm)
 	defer controller.Shutdown()
 	controller.SetMainRunner(mygo.RunOnMain)
+	if !automationMode {
+		controller.SetLoginHooks(app.LoginHooks{
+			OpenAtLogin:    mygo.App.OpenAtLogin,
+			SetOpenAtLogin: mygo.App.SetOpenAtLogin,
+		})
+	}
 
 	if s0.Language == model.LangEN {
 		mygo.App.SetLocale("en")
@@ -309,7 +315,7 @@ func setupTray(controller *app.App, showWindow func()) (*mygo.Tray, error) {
 		ID:             "livery-main",
 		Icon:           icons.TrayPNG(info.Status == model.CoreRunning, s.SystemProxyEnabled, s.TUNEnabled, true),
 		IconIsTemplate: false,
-		ToolTip:        trayToolTip(s.CoreType),
+		ToolTip:        "Livery - Mihomo",
 		Menu:           buildTrayMenu(controller, showWindow),
 	})
 	if err != nil {
@@ -329,12 +335,8 @@ func refreshTrayMenu(tray *mygo.Tray, controller *app.App, showWindow func()) {
 	info := controller.Info()
 	s := controller.Settings()
 	_ = tray.SetIcon(icons.TrayPNG(info.Status == model.CoreRunning, s.SystemProxyEnabled, s.TUNEnabled, tray.Dark()), false)
-	tray.SetToolTip(trayToolTip(s.CoreType))
+	tray.SetToolTip("Livery - Mihomo")
 	tray.SetMenu(buildTrayMenu(controller, showWindow))
-}
-
-func trayToolTip(coreType model.CoreType) string {
-	return "Livery - " + model.CoreDisplayName(coreType)
 }
 
 func buildTrayMenu(controller *app.App, showWindow func()) *mygo.Menu {
@@ -349,33 +351,19 @@ func buildTrayMenu(controller *app.App, showWindow func()) *mygo.Menu {
 		return enTxt
 	}
 
-	coreName := model.CoreDisplayName(s.CoreType)
-	statusLabel := label(coreName+": 已停止", coreName+": Stopped")
+	statusLabel := label("Mihomo: 已停止", "Mihomo: Stopped")
 	switch {
 	case controller.CoreRestarting:
-		statusLabel = label(coreName+": 重启中...", coreName+": Restarting...")
+		statusLabel = label("Mihomo: 重启中...", "Mihomo: Restarting...")
 	case controller.CoreStarting || info.Status == model.CoreStarting:
-		statusLabel = label(coreName+": 启动中...", coreName+": Starting...")
+		statusLabel = label("Mihomo: 启动中...", "Mihomo: Starting...")
 	case info.Status == model.CoreRunning:
-		statusLabel = label(coreName+": 运行中", coreName+": Running")
+		statusLabel = label("Mihomo: 运行中", "Mihomo: Running")
 	}
 
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Label: label("打开 Livery", "Show Livery"), Click: func(*mygo.MenuItem, *mygo.Window) { showWindow() }},
 		{Label: statusLabel, Disabled: true},
-		mygo.Separator(),
-		{
-			Label:   label("Mihomo 核心", "Mihomo Core"),
-			Type:    mygo.MenuItemRadio,
-			Checked: model.NormalizeCoreType(s.CoreType) == model.CoreMihomo,
-			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SwitchCoreType(model.CoreMihomo); controller.Refresh() },
-		},
-		{
-			Label:   label("sing-box 核心", "sing-box Core"),
-			Type:    mygo.MenuItemRadio,
-			Checked: model.NormalizeCoreType(s.CoreType) == model.CoreSingBox,
-			Click:   func(*mygo.MenuItem, *mygo.Window) { controller.SwitchCoreType(model.CoreSingBox); controller.Refresh() },
-		},
 		mygo.Separator(),
 		{
 			Label:   label("规则模式", "Rule Mode"),

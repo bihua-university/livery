@@ -18,11 +18,9 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 )
 
-// Manager supervises the active proxy core subprocess (mihomo or sing-box) or delegates it to
-// the Windows Core Service when available.
+// Manager supervises the Mihomo subprocess or delegates it to the Windows Core Service when available.
 type Manager struct {
 	mu          sync.Mutex
-	coreType    model.CoreType
 	binDir      string
 	workDir     string
 	geoDataDir  string
@@ -42,21 +40,19 @@ type Manager struct {
 	lastErrLine string
 }
 
-// NewManager creates a core supervisor defaulting to mihomo.
+// NewManager creates a Mihomo core supervisor.
 func NewManager(binDir, workDir string, onState func(model.CoreInfo), onLog func(model.LogEntry)) *Manager {
-	return NewManagerWithConfig(model.CoreMihomo, "", "", binDir, workDir, onState, onLog)
+	return NewManagerWithConfig("", "", binDir, workDir, onState, onLog)
 }
 
-// NewManagerWithConfig creates a core supervisor preconfigured for the target core type and paths
+// NewManagerWithConfig creates a Mihomo core supervisor preconfigured with custom paths
 // so startup probes the binary only once.
-func NewManagerWithConfig(coreType model.CoreType, customPath, geoDataDir, binDir, workDir string, onState func(model.CoreInfo), onLog func(model.LogEntry)) *Manager {
-	ct := model.NormalizeCoreType(coreType)
+func NewManagerWithConfig(customPath, geoDataDir, binDir, workDir string, onState func(model.CoreInfo), onLog func(model.LogEntry)) *Manager {
 	geo := strings.TrimSpace(geoDataDir)
 	if geo != "" {
 		geo = filepath.Clean(geo)
 	}
 	m := &Manager{
-		coreType:   ct,
 		binDir:     binDir,
 		workDir:    workDir,
 		geoDataDir: geo,
@@ -64,7 +60,6 @@ func NewManagerWithConfig(coreType model.CoreType, customPath, geoDataDir, binDi
 		onState:    onState,
 		onLog:      onLog,
 		info: model.CoreInfo{
-			CoreType:   ct,
 			Status:     model.CoreStopped,
 			IsElevated: IsElevated(),
 		},
@@ -136,33 +131,20 @@ func (m *Manager) SetGeoDataDir(dir string) {
 	m.mu.Unlock()
 }
 
-// SetCoreType switches the target core engine and refreshes binary discovery info.
-func (m *Manager) SetCoreType(coreType model.CoreType, customPath string) model.CoreInfo {
-	ct := model.NormalizeCoreType(coreType)
-	m.mu.Lock()
-	m.coreType = ct
-	m.info.CoreType = ct
-	m.info.LastError = ""
-	m.mu.Unlock()
-	return m.RefreshBinaryInfo(customPath)
-}
-
-// RefreshBinaryInfo resolves the active core binary path and queries its version.
+// RefreshBinaryInfo resolves the Mihomo binary path and queries its version.
 func (m *Manager) RefreshBinaryInfo(customPath string) model.CoreInfo {
 	m.mu.Lock()
 	m.customPath = strings.TrimSpace(customPath)
 	cp := m.customPath
-	ct := model.NormalizeCoreType(m.coreType)
 	m.mu.Unlock()
 
-	binPath, found := m.resolveBinary(ct, cp)
+	binPath, found := m.resolveBinary(cp)
 	version := ""
 	if found {
-		version = probeVersion(ct, binPath)
+		version = probeVersion(binPath)
 	}
 
 	m.mu.Lock()
-	m.info.CoreType = ct
 	m.info.BinaryPath = binPath
 	m.info.Found = found
 	m.info.Version = version
@@ -175,11 +157,11 @@ func (m *Manager) RefreshBinaryInfo(customPath string) model.CoreInfo {
 
 var disableLocalBinaries bool // Set only by the E2E automation build.
 
-func (m *Manager) resolveBinary(coreType model.CoreType, custom string) (string, bool) {
+func (m *Manager) resolveBinary(custom string) (string, bool) {
 	if disableLocalBinaries {
 		return "", false
 	}
-	names := binaryNames(coreType)
+	names := binaryNames()
 	custom = strings.TrimSpace(custom)
 	if custom != "" {
 		if st, err := os.Stat(custom); err == nil {
@@ -223,46 +205,29 @@ func (m *Manager) resolveBinary(coreType model.CoreType, custom string) (string,
 	return "", false
 }
 
-func probeVersion(coreType model.CoreType, binPath string) string {
+func probeVersion(binPath string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	arg := "-v"
-	if model.NormalizeCoreType(coreType) == model.CoreSingBox {
-		arg = "version"
-	}
-	cmd := exec.CommandContext(ctx, binPath, arg)
+	cmd := exec.CommandContext(ctx, binPath, "-v")
 	configureCommand(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
-	return parseVersionOutput(coreType, string(out))
+	return parseVersionOutput(string(out))
 }
 
-func parseVersionOutput(coreType model.CoreType, raw string) string {
-	if model.NormalizeCoreType(coreType) == model.CoreSingBox {
-		for _, line := range strings.Split(raw, "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(strings.ToLower(line), "sing-box version") {
-				return strings.TrimSpace(strings.TrimPrefix(line, "sing-box version"))
-			}
-		}
-	} else {
-		lines := strings.Split(strings.TrimSpace(raw), "\n")
-		if len(lines) > 0 {
-			for _, field := range strings.Fields(lines[0]) {
-				if strings.HasPrefix(field, "v") && len(field) > 1 && field[1] >= '0' && field[1] <= '9' {
-					return strings.TrimPrefix(field, "v")
-				}
-			}
-			return strings.TrimSpace(lines[0])
-		}
-	}
+func parseVersionOutput(raw string) string {
 	lines := strings.Split(strings.TrimSpace(raw), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0])
+	if len(lines) == 0 {
+		return ""
 	}
-	return ""
+	for _, field := range strings.Fields(lines[0]) {
+		if strings.HasPrefix(field, "v") && len(field) > 1 && field[1] >= '0' && field[1] <= '9' {
+			return strings.TrimPrefix(field, "v")
+		}
+	}
+	return strings.TrimSpace(lines[0])
 }
 
 func (m *Manager) mihomoWorkDir() string {
@@ -270,15 +235,7 @@ func (m *Manager) mihomoWorkDir() string {
 	custom := m.geoDataDir
 	base := m.workDir
 	m.mu.Unlock()
-	return ResolveGeoDataDir(model.CoreMihomo, base, custom)
-}
-
-func (m *Manager) singBoxWorkDir() string {
-	m.mu.Lock()
-	custom := m.geoDataDir
-	base := m.workDir
-	m.mu.Unlock()
-	return ResolveGeoDataDir(model.CoreSingBox, base, custom)
+	return ResolveGeoDataDir(base, custom)
 }
 
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
@@ -298,42 +255,30 @@ func (m *Manager) emitLog(level, msg string) {
 	if msg == "" {
 		return
 	}
-	m.mu.Lock()
-	src := string(model.NormalizeCoreType(m.coreType))
-	m.mu.Unlock()
 	m.onLog(model.LogEntry{
 		Time:    time.Now(),
 		Level:   level,
-		Source:  src,
+		Source:  "mihomo",
 		Message: msg,
 	})
 }
 
-// CheckConfig validates config syntax & schema using the active core binary.
+// CheckConfig validates config syntax & schema using the Mihomo binary.
 func (m *Manager) CheckConfig(configPath string) error {
 	return m.checkConfigContext(context.Background(), configPath)
 }
 
 func (m *Manager) checkConfigContext(parent context.Context, configPath string) error {
 	info := m.Info()
-	ct := model.NormalizeCoreType(info.CoreType)
-	coreName := model.CoreDisplayName(ct)
 	if !info.Found {
-		return fmt.Errorf("%s binary not found", coreName)
+		return errors.New("Mihomo binary not found")
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
-	var cmd *exec.Cmd
-	if ct == model.CoreSingBox {
-		workDir := m.singBoxWorkDir()
-		_ = os.MkdirAll(workDir, 0o755)
-		cmd = exec.CommandContext(ctx, info.BinaryPath, "check", "-c", configPath, "-D", workDir)
-	} else {
-		homeDir := m.mihomoWorkDir()
-		_ = os.MkdirAll(homeDir, 0o755)
-		cmd = exec.CommandContext(ctx, info.BinaryPath, "-t", "-d", homeDir, "-f", configPath)
-	}
+	homeDir := m.mihomoWorkDir()
+	_ = os.MkdirAll(homeDir, 0o755)
+	cmd := exec.CommandContext(ctx, info.BinaryPath, "-t", "-d", homeDir, "-f", configPath)
 	configureCommand(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -349,7 +294,7 @@ func (m *Manager) checkConfigContext(parent context.Context, configPath string) 
 	return nil
 }
 
-// Start launches the active core (mihomo or sing-box) with the compiled runtime config file.
+// Start launches Mihomo with the compiled runtime config file.
 func (m *Manager) Start(configPath string) error {
 	m.mu.Lock()
 	if m.closed {
@@ -378,10 +323,8 @@ func (m *Manager) Start(configPath string) error {
 	}()
 
 	info := m.RefreshBinaryInfo(cp)
-	ct := model.NormalizeCoreType(info.CoreType)
-	coreName := model.CoreDisplayName(ct)
 	if !info.Found {
-		err := fmt.Errorf("%s binary not found; configure Core Path or download %s in Settings", coreName, coreName)
+		err := errors.New("Mihomo binary not found; configure Mihomo Path or download Mihomo in Settings")
 		m.emitLog("error", err.Error())
 		m.setError(err.Error())
 		return err
@@ -397,20 +340,13 @@ func (m *Manager) Start(configPath string) error {
 	}
 
 	if svc := m.serviceBackend(); svc.Inspect().State == model.ServiceRunning {
-		return m.startViaService(startCtx, svc, ct, coreName, info, configPath)
+		return m.startViaService(startCtx, svc, info, configPath)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	var cmd *exec.Cmd
-	if ct == model.CoreSingBox {
-		workDir := m.singBoxWorkDir()
-		_ = os.MkdirAll(workDir, 0o755)
-		cmd = exec.CommandContext(ctx, info.BinaryPath, "run", "-c", configPath, "-D", workDir)
-	} else {
-		homeDir := m.mihomoWorkDir()
-		_ = os.MkdirAll(homeDir, 0o755)
-		cmd = exec.CommandContext(ctx, info.BinaryPath, "-d", homeDir, "-f", configPath)
-	}
+	homeDir := m.mihomoWorkDir()
+	_ = os.MkdirAll(homeDir, 0o755)
+	cmd := exec.CommandContext(ctx, info.BinaryPath, "-d", homeDir, "-f", configPath)
 	configureCommand(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -443,7 +379,7 @@ func (m *Manager) Start(configPath string) error {
 
 	if err := cmd.Start(); err != nil {
 		cancel()
-		m.emitLog("error", fmt.Sprintf("Failed to start %s: %v", coreName, err))
+		m.emitLog("error", fmt.Sprintf("Failed to start Mihomo: %v", err))
 		m.setError(err.Error())
 		return err
 	}
@@ -473,7 +409,7 @@ func (m *Manager) Start(configPath string) error {
 	snap := m.info
 	m.mu.Unlock()
 
-	m.emitLog("info", fmt.Sprintf("%s %s started (PID %d)", coreName, info.Version, cmd.Process.Pid))
+	m.emitLog("info", fmt.Sprintf("Mihomo %s started (PID %d)", info.Version, cmd.Process.Pid))
 	m.emitState(snap)
 
 	var logWG sync.WaitGroup
@@ -487,7 +423,7 @@ func (m *Manager) Start(configPath string) error {
 		m.pipeLogs(stderr, "warning")
 	}()
 
-	go func(c *exec.Cmd, g *processGuard, name string, wd chan struct{}) {
+	go func(c *exec.Cmd, g *processGuard, wd chan struct{}) {
 		defer close(wd)
 		defer g.Close()
 		logWG.Wait()
@@ -509,7 +445,7 @@ func (m *Manager) Start(configPath string) error {
 		if wasStopping || waitErr == nil {
 			m.info.Status = model.CoreStopped
 			logLevel = "info"
-			logMsg = name + " stopped"
+			logMsg = "Mihomo stopped"
 		} else {
 			m.info.Status = model.CoreError
 			if errDetail != "" {
@@ -518,14 +454,14 @@ func (m *Manager) Start(configPath string) error {
 				m.info.LastError = waitErr.Error()
 			}
 			logLevel = "error"
-			logMsg = name + " exited unexpectedly: " + waitErr.Error()
+			logMsg = "Mihomo exited unexpectedly: " + waitErr.Error()
 		}
 		snap := m.info
 		m.mu.Unlock()
 
 		m.emitLog(logLevel, logMsg)
 		m.emitState(snap)
-	}(cmd, guard, coreName, waitDone)
+	}(cmd, guard, waitDone)
 
 	return nil
 }
@@ -533,15 +469,10 @@ func (m *Manager) Start(configPath string) error {
 func (m *Manager) startViaService(
 	startCtx context.Context,
 	svc ServiceBackend,
-	ct model.CoreType,
-	coreName string,
 	info model.CoreInfo,
 	configPath string,
 ) error {
 	workDir := m.mihomoWorkDir()
-	if ct == model.CoreSingBox {
-		workDir = m.singBoxWorkDir()
-	}
 	_ = os.MkdirAll(workDir, 0o755)
 
 	m.mu.Lock()
@@ -560,7 +491,6 @@ func (m *Manager) startViaService(
 	m.emitState(m.Info())
 
 	sess, err := svc.StartCore(startCtx, ServiceStartRequest{
-		CoreType:   ct,
 		BinaryPath: info.BinaryPath,
 		ConfigPath: configPath,
 		WorkDir:    workDir,
@@ -575,7 +505,7 @@ func (m *Manager) startViaService(
 		if m.isClosed() {
 			return errors.New("core manager is shutting down")
 		}
-		m.emitLog("error", fmt.Sprintf("Failed to start %s via Core Service: %v", coreName, err))
+		m.emitLog("error", fmt.Sprintf("Failed to start Mihomo via Core Service: %v", err))
 		m.setError(err.Error())
 		return err
 	}
@@ -601,10 +531,10 @@ func (m *Manager) startViaService(
 	snap := m.info
 	m.mu.Unlock()
 
-	m.emitLog("info", fmt.Sprintf("%s %s started via Core Service (PID %d)", coreName, info.Version, sess.PID()))
+	m.emitLog("info", fmt.Sprintf("Mihomo %s started via Core Service (PID %d)", info.Version, sess.PID()))
 	m.emitState(snap)
 
-	go func(s ServiceSession, name string, wd chan struct{}) {
+	go func(s ServiceSession, wd chan struct{}) {
 		defer close(wd)
 		exit := s.Wait()
 		m.mu.Lock()
@@ -622,7 +552,7 @@ func (m *Manager) startViaService(
 		if wasStopping || exit.Stopped || (exit.HasCode && exit.Code == 0) {
 			m.info.Status = model.CoreStopped
 			logLevel = "info"
-			logMsg = name + " stopped"
+			logMsg = "Mihomo stopped"
 		} else {
 			m.info.Status = model.CoreError
 			detail := cmp.Or(exit.LastError, errDetail)
@@ -635,14 +565,14 @@ func (m *Manager) startViaService(
 			}
 			m.info.LastError = detail
 			logLevel = "error"
-			logMsg = name + " exited unexpectedly: " + detail
+			logMsg = "Mihomo exited unexpectedly: " + detail
 		}
 		snap := m.info
 		m.mu.Unlock()
 
 		m.emitLog(logLevel, logMsg)
 		m.emitState(snap)
-	}(sess, coreName, waitDone)
+	}(sess, waitDone)
 
 	return nil
 }
@@ -670,9 +600,8 @@ func (m *Manager) AttachExternal(version, endpoint string) {
 		m.info.Version = strings.TrimSpace(version)
 	}
 	snap := m.info
-	coreName := model.CoreDisplayName(m.coreType)
 	m.mu.Unlock()
-	m.emitLog("info", fmt.Sprintf("Attached to existing %s core via Clash API (%s, v%s)", coreName, endpoint, snap.Version))
+	m.emitLog("info", fmt.Sprintf("Attached to existing Mihomo core via Clash API (%s, v%s)", endpoint, snap.Version))
 	m.emitState(snap)
 }
 
@@ -687,9 +616,8 @@ func (m *Manager) DetachExternal() {
 	m.info.External = false
 	m.info.PID = 0
 	snap := m.info
-	coreName := model.CoreDisplayName(m.coreType)
 	m.mu.Unlock()
-	m.emitLog("info", fmt.Sprintf("Disconnected from external %s core", coreName))
+	m.emitLog("info", "Disconnected from external Mihomo core")
 	m.emitState(snap)
 }
 
@@ -713,7 +641,6 @@ func (m *Manager) Stop() {
 	cancel := m.cancel
 	waitDone := m.waitDone
 	guard := m.guard
-	coreName := model.CoreDisplayName(m.coreType)
 	if sess != nil {
 		m.stopping = true
 		m.mu.Unlock()
@@ -736,7 +663,7 @@ func (m *Manager) Stop() {
 			m.info.Status = model.CoreStopped
 			snap := m.info
 			m.mu.Unlock()
-			m.emitLog("info", coreName+" stopped")
+			m.emitLog("info", "Mihomo stopped")
 			m.emitState(snap)
 			return
 		}
@@ -752,7 +679,7 @@ func (m *Manager) Stop() {
 		snap := m.info
 		m.mu.Unlock()
 		if wasExternal {
-			m.emitLog("info", fmt.Sprintf("Disconnected from external %s core", coreName))
+			m.emitLog("info", "Disconnected from external Mihomo core")
 		}
 		m.emitState(snap)
 		return
@@ -793,7 +720,7 @@ func (m *Manager) Stop() {
 		m.info.Status = model.CoreStopped
 		snap := m.info
 		m.mu.Unlock()
-		m.emitLog("info", coreName+" stopped")
+		m.emitLog("info", "Mihomo stopped")
 		m.emitState(snap)
 		return
 	}

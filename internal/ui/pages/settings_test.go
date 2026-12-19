@@ -200,7 +200,7 @@ func TestSettingsCoreServiceControlsRenderByState(t *testing.T) {
 	}
 }
 
-func TestSettingsGeoSourceSelection(t *testing.T) {
+func TestSettingsDownloadSourceSelection(t *testing.T) {
 	dir := t.TempDir()
 	pm, err := profile.NewManager(dir)
 	if err != nil {
@@ -210,22 +210,181 @@ func TestSettingsGeoSourceSelection(t *testing.T) {
 	a := app.New(pm, cm)
 	t.Cleanup(a.Shutdown)
 
-	if a.SettingsData.GeoSource != model.GeoSourceCN {
-		t.Fatalf("expected default GeoSource cn, got %q", a.SettingsData.GeoSource)
+	if a.SettingsData.DownloadSource != model.DownloadSourceCN {
+		t.Fatalf("expected default DownloadSource cn, got %q", a.SettingsData.DownloadSource)
 	}
 
 	tester := pageTester(a, Settings, 960, 900)
-	scrollToShow(t, tester, ui.Point{X: 480, Y: 450}, 900, "GitHub 直连")
-	if !tester.HasText("数据库下载源") {
-		t.Fatalf("expected 数据库下载源 setting row, texts: %v", tester.Texts())
+	if !tester.HasText("资源下载源") {
+		t.Fatalf("expected 资源下载源 setting row at top of Mihomo Core card, texts: %v", tester.Texts())
 	}
-	if tester.HasText("自定义数据库下载源") {
-		t.Fatalf("custom Geo URL section should be removed, texts: %v", tester.Texts())
+	if tester.HasText("数据库下载源") || tester.HasText("自定义数据库下载源") {
+		t.Fatalf("legacy Geo download source rows should be removed, texts: %v", tester.Texts())
 	}
 	if err := tester.Click("GitHub 直连"); err != nil {
 		t.Fatalf("Click(GitHub 直连): %v", err)
 	}
-	if a.SettingsData.GeoSource != model.GeoSourceGitHub {
-		t.Fatalf("expected GeoSource github after click, got %q", a.SettingsData.GeoSource)
+	if a.SettingsData.DownloadSource != model.DownloadSourceGitHub {
+		t.Fatalf("expected DownloadSource github after click, got %q", a.SettingsData.DownloadSource)
 	}
+}
+
+func assertCleanReactiveState(t *testing.T, tester *ui.Tester) {
+	t.Helper()
+	if got := tester.Untracked(); len(got) > 0 {
+		t.Fatalf("unexpected Untracked reads: %v", got)
+	}
+	if got := tester.OwnedWrites(); len(got) > 0 {
+		t.Fatalf("unexpected OwnedWrites: %v", got)
+	}
+	if got := tester.StaticEffects(); len(got) > 0 {
+		t.Fatalf("unexpected StaticEffects: %v", got)
+	}
+}
+
+func TestSettingsDirtyStateButtonsAndUnsavedHint(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+	a.SetMainRunner(func(fn func()) { fn() })
+
+	tester := pageTester(a, Settings, 960, 900)
+
+	btn, ok := tester.AccessNamed("应用端口与核心设置")
+	if !ok {
+		t.Fatal("expected 应用端口与核心设置 button")
+	}
+	if !btn.Disabled {
+		t.Fatal("expected 应用端口与核心设置 button disabled when clean")
+	}
+	if tester.HasText("有未保存修改") {
+		t.Fatalf("expected no unsaved hint when clean, texts: %v", tester.Texts())
+	}
+
+	// Mutate MixedPortDraft -> dirty state shows unsaved chip and enables Apply button.
+	a.MixedPortDraft = "7897"
+	a.Touch()
+	tester.Frame()
+
+	btn, _ = tester.AccessNamed("应用端口与核心设置")
+	if btn.Disabled {
+		t.Fatal("expected 应用端口与核心设置 button enabled after editing MixedPortDraft")
+	}
+	if !tester.HasText("有未保存修改") {
+		t.Fatalf("expected 有未保存修改 hint when port draft is dirty, texts: %v", tester.Texts())
+	}
+
+	// Revert MixedPortDraft back to 7890 -> button returns to disabled and hint disappears.
+	a.MixedPortDraft = "7890"
+	a.Touch()
+	tester.Frame()
+
+	btn, _ = tester.AccessNamed("应用端口与核心设置")
+	if !btn.Disabled {
+		t.Fatal("expected 应用端口与核心设置 button re-disabled after reverting 7897 -> 7890")
+	}
+	if tester.HasText("有未保存修改") {
+		t.Fatalf("expected 有未保存修改 hint hidden after reverting value, texts: %v", tester.Texts())
+	}
+
+	// Editing TUN MTU enables 应用 TUN 设置 without making core ports dirty.
+	a.TUNMTUDraft = "1500"
+	a.Touch()
+	tester.Frame()
+
+	btn, _ = tester.AccessNamed("应用端口与核心设置")
+	if !btn.Disabled {
+		t.Fatal("editing TUN MTU must not mark core ports dirty")
+	}
+	tunBtn, ok := tester.AccessNamed("应用 TUN 设置")
+	if !ok {
+		t.Fatal("expected 应用 TUN 设置 button")
+	}
+	if tunBtn.Disabled {
+		t.Fatal("expected 应用 TUN 设置 enabled after editing TUNMTUDraft")
+	}
+
+	scrollToShow(t, tester, ui.Point{X: 480, Y: 450}, 900, "应用 TUN 设置")
+	if err := tester.Click("应用 TUN 设置"); err != nil {
+		t.Fatalf("Click(应用 TUN 设置): %v", err)
+	}
+	if a.PM.Settings().TUNMTU != 1500 {
+		t.Fatalf("expected TUNMTU 1500 persisted, got %d", a.PM.Settings().TUNMTU)
+	}
+	tunBtn, _ = tester.AccessNamed("应用 TUN 设置")
+	if !tunBtn.Disabled {
+		t.Fatal("expected 应用 TUN 设置 disabled again after saving")
+	}
+
+	assertCleanReactiveState(t, tester)
+}
+
+func TestSettingsFollowProfileEffectiveBadgesAndScriptOverride(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	prof, ok := pm.ActiveProfile()
+	if !ok {
+		t.Fatal("expected default profile")
+	}
+	yamlBody := `proxies: []
+tcp-concurrent: true
+ipv6: false
+geodata-loader: standard
+dns:
+  enable: true
+  enhanced-mode: redir-host
+rules:
+  - MATCH,DIRECT
+`
+	if err := pm.WriteProfileRaw(prof.ID, []byte(yamlBody)); err != nil {
+		t.Fatal(err)
+	}
+
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+	a.SetMainRunner(func(fn func()) { fn() })
+
+	tester := pageTester(a, Settings, 960, 900)
+	if tester.HasText("当前：") {
+		t.Fatalf("effective badges must not include 当前： prefix, texts: %v", tester.Texts())
+	}
+	if !tester.HasExactText("redir-host") || !tester.HasExactText("开启") || !tester.HasExactText("关闭") || !tester.HasExactText("标准") {
+		t.Fatalf("expected follow-profile effective badges visible, texts: %v", tester.Texts())
+	}
+
+	// Enable a Global Script overriding dns.enhanced-mode and ipv6 (even over explicit IPv6=false).
+	script := `function main(config) {
+  config.ipv6 = true;
+  config.dns = { enable: true, "enhanced-mode": "fake-ip" };
+  return config;
+}`
+	if err := pm.WriteGlobalScript(script); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	s := pm.Settings()
+	s.GlobalScriptEnabled = true
+	s.IPv6 = &off
+	if err := pm.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	a.SettingsData = s
+	a.EffectiveFollow = pm.InspectEffectiveFollowSettings(s)
+	a.Touch()
+	tester.Frame()
+
+	if !tester.HasExactText("脚本: fake-ip") || !tester.HasExactText("脚本: 开启") {
+		t.Fatalf("expected purple script override badges (脚本: fake-ip, 脚本: 开启), texts: %v", tester.Texts())
+	}
+
+	assertCleanReactiveState(t, tester)
 }

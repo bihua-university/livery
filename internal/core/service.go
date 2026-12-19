@@ -10,7 +10,7 @@ import (
 
 const (
 	// ServiceProtocolVersion is the NDJSON protocol version spoken with livery-service.exe.
-	ServiceProtocolVersion = 1
+	ServiceProtocolVersion = 2
 	// ServiceName is the Windows SCM registration name for Livery's Core Service.
 	ServiceName = "LiveryService"
 	// ServicePipeName is the local Windows Named Pipe path served by livery-service.exe.
@@ -30,7 +30,6 @@ var disableHostService bool // Set only by the E2E automation build.
 
 // ServiceStartRequest carries the validated core execution target sent to the Core Service.
 type ServiceStartRequest struct {
-	CoreType   model.CoreType
 	BinaryPath string
 	ConfigPath string
 	WorkDir    string

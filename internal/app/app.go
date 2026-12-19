@@ -184,20 +184,36 @@ type App struct {
 	GeoStatus   string
 	GeoFiles    []model.GeoFileStatus
 
-	// App OTA update state (wired in main.go when updater plugin is active)
-	AppUpdate   AppUpdateState
-	updateHooks AppUpdateHooks
+	downloadMu    sync.Mutex
+	installCancel context.CancelFunc
+	installGen    uint64
+	geoCancel     context.CancelFunc
+	geoGen        uint64
 
-	// Settings draft buffers
-	SettingsScroll     *ui.ScrollState
-	ProfilesScroll     *ui.ScrollState
-	MixedPortDraft     string
-	DelayTimeoutDraft  string
-	ScriptTimeoutDraft string
-	APIPortDraft       string
-	TUNMTUDraft        string
-	UIFontDraft        float64
-	PendingToasts      []string
+	// App OTA update state (wired in main.go when updater plugin is active)
+	AppUpdate    AppUpdateState
+	updateHooks  AppUpdateHooks
+	loginHooksMu sync.Mutex
+	loginHooks   LoginHooks
+
+	// Settings draft buffers & effective follow-profile values
+	SettingsScroll         *ui.ScrollState
+	ProfilesScroll         *ui.ScrollState
+	MihomoPathDraft        string
+	MixedPortDraft         string
+	DelayTestURLDraft      string
+	DelayTimeoutDraft      string
+	ScriptTimeoutDraft     string
+	APIPortDraft           string
+	APISecretDraft         string
+	SystemProxyBypassDraft string
+	TUNInterfaceDraft      string
+	TUNMTUDraft            string
+	GeoDataDirDraft        string
+	UIFontDraft            float64
+	EffectiveFollow        profile.EffectiveFollowSettings
+	effectiveGen           uint64
+	PendingToasts          []string
 	Maximized          bool
 	WindowHidden       atomic.Bool
 
@@ -207,11 +223,12 @@ type App struct {
 	apiClientPort   int
 	apiClientSecret string
 
-	bgMu              sync.Mutex
-	coreOpMu          sync.Mutex
-	coreOpBusy        atomic.Bool
-	serviceOpBusy     atomic.Bool
-	sysproxyMu        sync.Mutex
+	bgMu                     sync.Mutex
+	coreOpMu                 sync.Mutex
+	coreOpBusy               atomic.Bool
+	serviceOpBusy            atomic.Bool
+	tunPendingServiceRestore atomic.Bool
+	sysproxyMu               sync.Mutex
 	shuttingDown      atomic.Bool
 	shutdownOnce      sync.Once
 	proxyGuardWakeCh  chan struct{}
@@ -262,12 +279,19 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 		DraftRuleType:      "domain_suffix",
 		DraftRuleOut:       "direct",
 		DraftRulePrep:      true,
-		MixedPortDraft:     fmt.Sprintf("%d", s.MixedPort),
-		DelayTimeoutDraft:  fmt.Sprint(s.DelayTestTimeoutMs),
-		ScriptTimeoutDraft: fmt.Sprint(s.ScriptTimeoutMs),
-		APIPortDraft:       fmt.Sprintf("%d", s.ClashAPIPort),
-		TUNMTUDraft:        fmt.Sprintf("%d", s.TUNMTU),
-		UIFontDraft:        float64(s.UIFontSize),
+		MihomoPathDraft:        s.MihomoPath,
+		MixedPortDraft:         fmt.Sprintf("%d", s.MixedPort),
+		DelayTestURLDraft:      s.DelayTestURL,
+		DelayTimeoutDraft:      fmt.Sprint(s.DelayTestTimeoutMs),
+		ScriptTimeoutDraft:     fmt.Sprint(s.ScriptTimeoutMs),
+		APIPortDraft:           fmt.Sprintf("%d", s.ClashAPIPort),
+		APISecretDraft:         s.ClashAPISecret,
+		SystemProxyBypassDraft: s.SystemProxyBypass,
+		TUNInterfaceDraft:      s.TUNInterfaceName,
+		TUNMTUDraft:            fmt.Sprintf("%d", s.TUNMTU),
+		GeoDataDirDraft:        s.GeoDataDir,
+		UIFontDraft:            float64(s.UIFontSize),
+		EffectiveFollow:        pm.InspectEffectiveFollowSettings(s),
 		LocalIP:            detectLocalIPv4(),
 		qualityChecker:     diagnostics.New(pm.DataDir()),
 		exitMapState:       exitMapState{selfLoc: locate.New(pm.DataDir())},
@@ -319,69 +343,6 @@ func (a *App) Tr(zh, en string) string {
 		return en
 	}
 	return zh
-}
-
-// CoreDisplayName returns the human-readable name of the currently selected core engine.
-func (a *App) CoreDisplayName() string {
-	return model.CoreDisplayName(a.SettingsData.CoreType)
-}
-
-// SwitchCoreType switches between Mihomo and sing-box core modes, restarting if a managed core was running.
-func (a *App) SwitchCoreType(ct model.CoreType) {
-	ct = model.NormalizeCoreType(ct)
-	if a.SettingsData.CoreType == ct {
-		return
-	}
-	a.SettingsData.CoreType = ct
-	customPath := a.SettingsData.CorePathFor(ct)
-	_ = a.PM.SaveSettings(a.SettingsData)
-	a.InstallStatus = ""
-	a.ReloadRulesFromActiveProfile()
-	a.RefreshTray()
-
-	go func() {
-		a.coreOpMu.Lock()
-		defer a.coreOpMu.Unlock()
-
-		info := a.CM.Info()
-		wasRunning := info.Status == model.CoreRunning || info.Status == model.CoreStarting
-		wasExternal := info.External
-		if wasRunning {
-			a.CM.Stop()
-		}
-		a.activeMixedPort.Store(0)
-		newInfo := a.CM.SetCoreType(ct, customPath)
-
-		a.UpdateUI(func() {
-			a.CoreInfo = newInfo
-			a.Groups = nil
-			a.Nodes = nil
-			a.ReleaseConnectionView()
-			a.Conns = nil
-			a.ClosedConns = nil
-			a.seenConnByID = nil
-			a.connActiveSet = nil
-			a.GeoStatus = ""
-			a.GeoFiles = core.InspectGeoFiles(a.SettingsData, a.PM.DataDir())
-			a.Notify(fmt.Sprintf(a.Tr("已切换为 %s 核心模式", "Switched to %s core"), model.CoreDisplayName(ct)))
-		})
-
-		if wasRunning && !wasExternal && newInfo.Found {
-			a.UpdateUI(func() {
-				a.CoreStarting = true
-				if a.onTrayRefresh != nil {
-					a.onTrayRefresh()
-				}
-			})
-			defer a.UpdateUI(func() {
-				a.CoreStarting = false
-				if a.onTrayRefresh != nil {
-					a.onTrayRefresh()
-				}
-			})
-			a.startCoreLocked(false)
-		}
-	}()
 }
 
 // SetWindow attaches the main MyGo window for thread-safe UI updates.
@@ -506,7 +467,7 @@ func (a *App) SetThemeMode(mode model.ThemeMode) {
 	}
 }
 
-// OnCoreState is invoked by core.Manager when the sing-box subprocess transitions.
+// OnCoreState is invoked by core.Manager when the Mihomo subprocess transitions.
 func (a *App) OnCoreState(info model.CoreInfo) {
 	if info.Status != model.CoreRunning {
 		a.bgMu.Lock()
@@ -975,7 +936,7 @@ func (a *App) TryAttachCore(ctx context.Context) bool {
 func (a *App) StartBackground(ctx context.Context) {
 	go a.watchDNSNetwork(ctx)
 	go func() {
-		a.reconcileTUNServiceOnStartup()
+		a.reconcileHostLocalStateOnStartup()
 		a.coreOpMu.Lock()
 		attached := a.TryAttachCore(ctx)
 		a.coreOpMu.Unlock()
@@ -1224,7 +1185,7 @@ func (a *App) startStreams() {
 		}
 	}()
 
-	// Live core memory stream (/memory for Mihomo; sing-box reports memory in /connections).
+	// Live core memory stream (/memory).
 	go func() {
 		for {
 			if ctx.Err() != nil {
@@ -1534,7 +1495,6 @@ func (a *App) startCoreLocked(tryAttach bool) {
 	if a.shuttingDown.Load() || a.CM.Info().Status == model.CoreRunning {
 		return
 	}
-	coreName := model.CoreDisplayName(a.PM.Settings().CoreType)
 	if tryAttach && a.TryAttachCore(context.Background()) {
 		a.UpdateUI(func() {
 			a.Notify(a.Tr("检测到后台核心运行中，已通过管理端口连接", "Connected to running core via Clash API"))
@@ -1591,7 +1551,7 @@ func (a *App) startCoreLocked(tryAttach bool) {
 		return
 	}
 	a.UpdateUI(func() {
-		a.Notify(fmt.Sprintf(a.Tr("%s 核心已启动", "%s core started"), coreName))
+		a.Notify(a.Tr("Mihomo 核心已启动", "Mihomo core started"))
 	})
 }
 
@@ -1599,15 +1559,14 @@ func (a *App) startCoreLocked(tryAttach bool) {
 func (a *App) StopCore() {
 	a.coreOpMu.Lock()
 	wasExternal := a.CM.Info().External
-	coreName := model.CoreDisplayName(a.PM.Settings().CoreType)
 	a.CM.Stop()
 	a.activeMixedPort.Store(0)
 	a.coreOpMu.Unlock()
 	a.UpdateUI(func() {
 		if wasExternal {
-			a.Notify(fmt.Sprintf(a.Tr("已断开外部 %s 核心连接", "Disconnected from external %s core"), coreName))
+			a.Notify(a.Tr("已断开外部 Mihomo 核心连接", "Disconnected from external Mihomo core"))
 		} else {
-			a.Notify(fmt.Sprintf(a.Tr("%s 核心已停止", "%s core stopped"), coreName))
+			a.Notify(a.Tr("Mihomo 核心已停止", "Mihomo core stopped"))
 		}
 	})
 }
@@ -1651,7 +1610,7 @@ func (a *App) RestartCore() {
 	settings := a.PM.Settings()
 	compiled, checkErr := a.PM.RenderActive(settings)
 	if checkErr == nil && a.CM.Info().Found {
-		checkErr = a.checkCompiledConfig(settings.CoreType, compiled)
+		checkErr = a.checkCompiledConfig(compiled)
 	}
 	if checkErr != nil {
 		a.LogApp("error", "Restart aborted due to config error: "+checkErr.Error())
@@ -1734,6 +1693,7 @@ func (a *App) SetProxyMode(mode model.ProxyMode) {
 func (a *App) Shutdown() {
 	a.shuttingDown.Store(true)
 	a.shutdownOnce.Do(func() {
+		a.cancelActiveDownloads()
 		a.WakeProxyGuard()
 		a.stopStreams()
 
@@ -2116,7 +2076,7 @@ func (a *App) ModeLabel(m model.ProxyMode) string {
 
 // ActivateProfile switches the active profile and reloads or restarts the core if running.
 func (a *App) ActivateProfile(id string) {
-	if a.CoreInfo.Status == model.CoreRunning && !a.CoreInfo.External && model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreMihomo {
+	if a.CoreInfo.Status == model.CoreRunning && !a.CoreInfo.External {
 		a.activateProfileLiveMihomo(id)
 		return
 	}
@@ -2126,6 +2086,7 @@ func (a *App) ActivateProfile(id string) {
 	}
 	a.SettingsData = a.PM.Settings()
 	a.ReloadRulesFromActiveProfile()
+	a.RefreshEffectiveFollowSettings()
 	a.Notify(a.Tr("已切换配置", "Profile activated"))
 	if a.CoreInfo.Status == model.CoreRunning {
 		go a.RestartCore()
@@ -2168,13 +2129,13 @@ func (a *App) ImportClashLink(raw string) {
 	}()
 }
 
-// PickLocalProfile opens a file chooser to import a local sing-box JSON profile.
+// PickLocalProfile opens a file chooser to import a local Mihomo YAML or URI profile.
 func (a *App) PickLocalProfile() {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent: a.win,
-		Title:  a.Tr("选择配置文件 (sing-box / Clash / URI)", "Select config file (sing-box / Clash / URI)"),
+		Title:  a.Tr("选择配置文件 (Mihomo / Clash YAML / URI)", "Select config file (Mihomo / Clash YAML / URI)"),
 		Filters: []mygo.FileFilter{
-			{Name: "Subscription / Config", Extensions: []string{"json", "jsonc", "yaml", "yml", "txt"}},
+			{Name: "Subscription / Config", Extensions: []string{"yaml", "yml", "txt"}},
 		},
 	})
 	if err != nil || len(paths) == 0 {
@@ -2242,23 +2203,16 @@ func (a *App) RefreshAllProfilesAsync() {
 	}()
 }
 
-// OpenProfileEditor loads a profile's YAML or JSON into the code editor modal.
+// OpenProfileEditor loads a profile's YAML into the code editor modal.
 func (a *App) OpenProfileEditor(id string) {
 	raw, err := a.PM.ReadProfileRaw(id)
 	if err != nil {
 		a.Notify(err.Error())
 		return
 	}
-	text := string(raw)
-	isJSON := strings.HasPrefix(strings.TrimSpace(text), "{")
-	buf := editor.NewBuffer(text)
-	if isJSON {
-		buf.SetLanguage(editor.LanguageFor("config.json"))
-		a.EditorTitle = a.Tr("编辑配置 JSON", "Edit Profile JSON")
-	} else {
-		buf.SetLanguage(editor.LanguageFor("config.yaml"))
-		a.EditorTitle = a.Tr("编辑配置 YAML", "Edit Profile YAML")
-	}
+	buf := editor.NewBuffer(string(raw))
+	buf.SetLanguage(editor.LanguageFor("config.yaml"))
+	a.EditorTitle = a.Tr("编辑配置 YAML", "Edit Profile YAML")
 	a.EditorKind = EditorProfile
 	a.EditingProfileID = id
 	a.EditorReadOnly = false
@@ -2276,11 +2230,7 @@ func (a *App) OpenRuntimePreview() {
 		return
 	}
 	buf := editor.NewBuffer(string(compiled))
-	if model.NormalizeCoreType(a.SettingsData.CoreType) == model.CoreSingBox {
-		buf.SetLanguage(editor.LanguageFor("runtime.json"))
-	} else {
-		buf.SetLanguage(editor.LanguageFor("runtime.yaml"))
-	}
+	buf.SetLanguage(editor.LanguageFor("runtime.yaml"))
 	a.EditorKind = EditorRuntime
 	a.EditingProfileID = ""
 	a.EditorTitle = a.Tr("编译后的运行时配置 (只读)", "Compiled Runtime Config (Read-Only)")
@@ -2322,7 +2272,7 @@ func (a *App) SaveEditorProfileAsync() {
 				}
 			}
 			if saveErr == nil {
-				saveErr = a.checkCompiledConfig(settings.CoreType, checkBytes)
+				saveErr = a.checkCompiledConfig(checkBytes)
 			}
 		}
 
@@ -2339,8 +2289,11 @@ func (a *App) SaveEditorProfileAsync() {
 				a.ShowEditorModal = false
 			}
 			a.Notify(a.Tr("配置已保存", "Profile saved"))
-			if profileID == a.SettingsData.ActiveProfileID && a.CoreInfo.Status == model.CoreRunning {
-				a.ApplyProfileChanges()
+			if profileID == a.SettingsData.ActiveProfileID {
+				a.RefreshEffectiveFollowSettings()
+				if a.CoreInfo.Status == model.CoreRunning {
+					a.ApplyProfileChanges()
+				}
 			}
 		})
 	}()
@@ -2388,6 +2341,23 @@ func (a *App) ApplySettings(restartIfRunning bool) {
 	}
 }
 
+// RefreshEffectiveFollowSettings recomputes effective values and script overrides for the
+// active profile's "Use profile" settings asynchronously.
+func (a *App) RefreshEffectiveFollowSettings() {
+	a.effectiveGen++
+	gen := a.effectiveGen
+	settings := a.PM.Settings()
+	go func() {
+		eff := a.PM.InspectEffectiveFollowSettings(settings)
+		a.UpdateUI(func() {
+			if gen != a.effectiveGen {
+				return
+			}
+			a.EffectiveFollow = eff
+		})
+	}()
+}
+
 // SetDNSMode applies a per-profile override to Livery-managed Mihomo configurations.
 func (a *App) SetDNSMode(id, mode string) {
 	if a.SavingDNSMode || a.IsCoreBusy() {
@@ -2403,7 +2373,9 @@ func (a *App) SetDNSMode(id, mode string) {
 				return
 			}
 			a.Profiles = a.PM.Profiles()
-			if a.SettingsData.ActiveProfileID != id || model.NormalizeCoreType(a.SettingsData.CoreType) != model.CoreMihomo || a.CoreInfo.Status != model.CoreRunning {
+			a.RefreshEffectiveFollowSettings()
+			a.Notify(a.Tr("DNS 增强模式已保存", "DNS enhanced mode saved"))
+			if a.SettingsData.ActiveProfileID != id || a.CoreInfo.Status != model.CoreRunning {
 				return
 			}
 			a.ApplyProfileChanges()
@@ -2411,43 +2383,154 @@ func (a *App) SetDNSMode(id, mode string) {
 	}()
 }
 
-// StartInstallCore downloads the latest release binary for the active core in the background.
-// When a custom core path or directory is configured, it downloads directly to that location.
-func (a *App) StartInstallCore() {
-	if a.InstallingCore {
+func (a *App) cancelActiveDownloads() {
+	a.downloadMu.Lock()
+	a.installGen++
+	a.geoGen++
+	ic := a.installCancel
+	gc := a.geoCancel
+	a.installCancel = nil
+	a.geoCancel = nil
+	a.downloadMu.Unlock()
+	if ic != nil {
+		ic()
+	}
+	if gc != nil {
+		gc()
+	}
+}
+
+func (a *App) isCurrentInstallGen(gen uint64) bool {
+	a.downloadMu.Lock()
+	ok := a.installGen == gen
+	a.downloadMu.Unlock()
+	return ok
+}
+
+func (a *App) isCurrentGeoGen(gen uint64) bool {
+	a.downloadMu.Lock()
+	ok := a.geoGen == gen
+	a.downloadMu.Unlock()
+	return ok
+}
+
+// DownloadSourceLabel returns a localized short label for src.
+func (a *App) DownloadSourceLabel(src model.DownloadSource) string {
+	if model.NormalizeDownloadSource(src) == model.DownloadSourceGitHub {
+		return a.Tr("GitHub 直连", "GitHub Direct")
+	}
+	return a.Tr("国内镜像", "CN Mirror")
+}
+
+// SetDownloadSource switches the unified Download Source for Mihomo core and GeoIP downloads.
+// Any in-flight Mihomo or GeoIP download is immediately canceled and restarted under the new source;
+// idle switches persist the preference without restarting a running core.
+func (a *App) SetDownloadSource(src model.DownloadSource) {
+	src = model.NormalizeDownloadSource(src)
+	if model.NormalizeDownloadSource(a.SettingsData.DownloadSource) == src {
 		return
 	}
-	targetCore := model.NormalizeCoreType(a.SettingsData.CoreType)
-	coreName := model.CoreDisplayName(targetCore)
-	configured := strings.TrimSpace(a.SettingsData.CorePathFor(targetCore))
-	a.SettingsData.SetCorePathFor(targetCore, configured)
+	a.SettingsData.DownloadSource = src
 	_ = a.PM.SaveSettings(a.SettingsData)
-	targetDir, targetName := core.ResolveCoreDownloadTarget(targetCore, a.PM.BinDir(), configured)
+
+	restartCore := a.InstallingCore
+	restartGeo := a.UpdatingGeo
+	if restartCore {
+		a.startInstallCore(true)
+	}
+	if restartGeo {
+		a.startGeoUpdate(true)
+	}
+
+	label := a.DownloadSourceLabel(src)
+	if restartCore || restartGeo {
+		a.LogApp("info", "Download source changed to "+string(src)+"; restarted active download(s)")
+		a.Notify(a.Tr("已切换为"+label+"，正在重新下载...", "Switched to "+label+"; restarting download..."))
+		return
+	}
+	a.Notify(a.Tr("资源下载源已保存："+label, "Download source saved: "+label))
+}
+
+// StartInstallCore downloads the latest Mihomo release binary in the background.
+// When a custom Mihomo path or directory is configured, it downloads directly to that location.
+func (a *App) StartInstallCore() {
+	a.startInstallCore(false)
+}
+
+var (
+	downloadLatestCoreFn   = core.DownloadLatestTo
+	downloadGeoDatabasesFn = core.DownloadGeoDatabases
+)
+
+func (a *App) startInstallCore(forceRestart bool) {
+	if a.InstallingCore && !forceRestart {
+		return
+	}
+	configured := strings.TrimSpace(a.SettingsData.MihomoPath)
+	a.SettingsData.MihomoPath = configured
+	_ = a.PM.SaveSettings(a.SettingsData)
+	targetDir, targetName := core.ResolveCoreDownloadTarget(a.PM.BinDir(), configured)
+
+	settings := a.SettingsData
+	src := model.NormalizeDownloadSource(settings.DownloadSource)
+	running := a.CoreInfo.Status == model.CoreRunning
+	opts := core.CoreDownloadOptions{
+		Source:    src,
+		MixedPort: a.activeEffectiveMixedPort(settings),
+		UseProxy:  running,
+	}
+
+	a.downloadMu.Lock()
+	prevCancel := a.installCancel
+	a.installGen++
+	gen := a.installGen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.installCancel = cancel
+	a.downloadMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
 
 	a.InstallingCore = true
-	a.InstallStatus = a.Tr("正在连接 GitHub Releases...", "Connecting to GitHub Releases...")
+	a.InstallStatus = a.Tr("正在通过"+a.DownloadSourceLabel(src)+"获取 Mihomo 最新版本...", "Fetching latest Mihomo release via "+a.DownloadSourceLabel(src)+"...")
 	go func() {
-		binPath, err := core.DownloadLatestTo(context.Background(), targetCore, targetDir, targetName, func(msg string) {
+		binPath, err := downloadLatestCoreFn(ctx, targetDir, targetName, opts, func(msg string) {
+			if !a.isCurrentInstallGen(gen) || a.shuttingDown.Load() {
+				return
+			}
 			a.UpdateUI(func() {
+				if !a.isCurrentInstallGen(gen) {
+					return
+				}
 				a.InstallStatus = msg
 			})
 		})
+		a.downloadMu.Lock()
+		isCurrent := a.installGen == gen
+		if isCurrent {
+			a.installCancel = nil
+		}
+		a.downloadMu.Unlock()
+		if !isCurrent || a.shuttingDown.Load() {
+			return
+		}
 		a.FreeOSMemoryAsync()
 		a.UpdateUI(func() {
+			if !a.isCurrentInstallGen(gen) {
+				return
+			}
 			a.InstallingCore = false
 			if err != nil {
 				a.InstallStatus = a.Tr("下载失败: ", "Download failed: ") + err.Error()
 				a.Notify(a.InstallStatus)
 				return
 			}
-			activePath := strings.TrimSpace(a.SettingsData.CorePathFor(targetCore))
-			a.SettingsData.SetCorePathFor(targetCore, activePath)
+			activePath := strings.TrimSpace(a.SettingsData.MihomoPath)
+			a.SettingsData.MihomoPath = activePath
 			_ = a.PM.SaveSettings(a.SettingsData)
-			if a.SettingsData.CoreType == targetCore {
-				a.CoreInfo = a.CM.RefreshBinaryInfo(activePath)
-			}
+			a.CoreInfo = a.CM.RefreshBinaryInfo(activePath)
 			a.InstallStatus = a.Tr("核心安装成功: ", "Installed: ") + binPath
-			a.Notify(fmt.Sprintf(a.Tr("%s 核心安装成功", "%s core installed"), coreName))
+			a.Notify(a.Tr("Mihomo 核心安装成功", "Mihomo core installed"))
 		})
 	}()
 }
@@ -2457,11 +2540,13 @@ func (a *App) RefreshGeoStatus() {
 	a.GeoFiles = core.InspectGeoFiles(a.SettingsData, a.PM.DataDir())
 }
 
-// ApplyGeoDataDir persists the configured GeoData directory, updates the core manager, and refreshes status.
+// ApplyGeoDataDir persists the draft GeoData directory, updates the core manager, and refreshes status.
 func (a *App) ApplyGeoDataDir() {
-	a.SettingsData.GeoDataDir = strings.TrimSpace(a.SettingsData.GeoDataDir)
+	dir := strings.TrimSpace(a.GeoDataDirDraft)
+	a.GeoDataDirDraft = dir
+	a.SettingsData.GeoDataDir = dir
 	_ = a.PM.SaveSettings(a.SettingsData)
-	a.CM.SetGeoDataDir(a.SettingsData.GeoDataDir)
+	a.CM.SetGeoDataDir(dir)
 	a.RefreshGeoStatus()
 	a.Notify(a.Tr("Geo 数据目录已更新", "GeoData directory updated"))
 	if a.CoreInfo.Status == model.CoreRunning {
@@ -2469,46 +2554,64 @@ func (a *App) ApplyGeoDataDir() {
 	}
 }
 
-// StartGeoUpdate updates GeoIP/GeoSite databases via Mihomo's /configs/geo API or direct download.
+// StartGeoUpdate downloads GeoIP/GeoSite databases using the configured Download Source.
 func (a *App) StartGeoUpdate() {
-	if a.UpdatingGeo {
+	a.startGeoUpdate(false)
+}
+
+func (a *App) startGeoUpdate(forceRestart bool) {
+	if a.UpdatingGeo && !forceRestart {
 		return
 	}
 	a.SettingsData.GeoDataDir = strings.TrimSpace(a.SettingsData.GeoDataDir)
 	_ = a.PM.SaveSettings(a.SettingsData)
 	a.CM.SetGeoDataDir(a.SettingsData.GeoDataDir)
 	settings := a.SettingsData
+	settings.MixedPort = a.activeEffectiveMixedPort(settings)
+	src := model.NormalizeDownloadSource(settings.DownloadSource)
 	running := a.CoreInfo.Status == model.CoreRunning
 	dataDir := a.PM.DataDir()
 
+	a.downloadMu.Lock()
+	prevCancel := a.geoCancel
+	a.geoGen++
+	gen := a.geoGen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.geoCancel = cancel
+	a.downloadMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+
 	a.UpdatingGeo = true
-	a.GeoStatus = a.Tr("正在更新 GeoIP 数据库...", "Updating GeoIP databases...")
+	a.GeoStatus = a.Tr("正在通过"+a.DownloadSourceLabel(src)+"更新 GeoIP 数据库...", "Updating GeoIP databases via "+a.DownloadSourceLabel(src)+"...")
 
 	go func() {
-		if model.NormalizeCoreType(settings.CoreType) == model.CoreMihomo && running {
-			a.UpdateUI(func() {
-				a.GeoStatus = a.Tr("正在通过 Mihomo API 更新 GeoIP 数据库...", "Updating GeoIP via Mihomo API...")
-			})
-			if err := a.APIClient().UpdateGeo(context.Background()); err == nil {
-				files := core.InspectGeoFiles(settings, dataDir)
-				a.LogApp("info", "GeoIP/GeoSite databases updated via Mihomo API")
-				a.UpdateUI(func() {
-					a.UpdatingGeo = false
-					a.GeoFiles = files
-					a.GeoStatus = a.Tr("GeoIP 数据库已更新并热重载", "GeoIP databases updated and reloaded")
-					a.Notify(a.GeoStatus)
-				})
+		files, err := downloadGeoDatabasesFn(ctx, settings, dataDir, running, func(msg string) {
+			if !a.isCurrentGeoGen(gen) || a.shuttingDown.Load() {
 				return
 			}
-		}
-
-		files, err := core.DownloadGeoDatabases(context.Background(), settings, dataDir, running, func(msg string) {
 			a.UpdateUI(func() {
+				if !a.isCurrentGeoGen(gen) {
+					return
+				}
 				a.GeoStatus = msg
 			})
 		})
+		a.downloadMu.Lock()
+		isCurrent := a.geoGen == gen
+		if isCurrent {
+			a.geoCancel = nil
+		}
+		a.downloadMu.Unlock()
+		if !isCurrent || a.shuttingDown.Load() {
+			return
+		}
 		a.FreeOSMemoryAsync()
 		a.UpdateUI(func() {
+			if !a.isCurrentGeoGen(gen) {
+				return
+			}
 			a.UpdatingGeo = false
 			a.GeoFiles = files
 			if err != nil {
@@ -2520,6 +2623,9 @@ func (a *App) StartGeoUpdate() {
 			a.LogApp("info", "GeoIP/GeoSite databases downloaded to "+core.EffectiveGeoDataDir(settings, dataDir))
 			a.GeoStatus = a.Tr("GeoIP 数据库更新完成", "GeoIP databases updated")
 			a.Notify(a.GeoStatus)
+			if a.CoreInfo.Status == model.CoreRunning && !a.CoreInfo.External {
+				a.ApplyProfileChanges()
+			}
 		})
 	}()
 }

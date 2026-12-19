@@ -69,7 +69,7 @@ func (f *fakeGroupController) TestGroupDelay(_ context.Context, groupName, _ str
 		f.nodes[leaf] = n
 	}
 
-	// Emulate Mihomo/sing-box updating URLTest/Fallback selections after a delay test.
+	// Emulate Mihomo updating URLTest/Fallback selections after a delay test.
 	f.refreshAutoGroup(idx, index)
 	for _, member := range f.groups[idx].All {
 		if subIdx, isGroup := index[member]; isGroup {

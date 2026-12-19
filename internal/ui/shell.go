@@ -100,6 +100,7 @@ func syncViewState(a *app.App, v viewState) {
 		}
 		if v.page == app.PageSettings {
 			a.RefreshServiceInfo()
+			a.RefreshEffectiveFollowSettings()
 		}
 	}
 	if v.page != app.PageLogs {

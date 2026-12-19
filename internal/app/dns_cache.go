@@ -15,7 +15,7 @@ func (a *App) NetworkChanged() { a.networkChanged.Store(true) }
 
 func (a *App) FlushDNSCaches() {
 	info := a.CoreInfo
-	if a.FlushingDNS || info.Status != model.CoreRunning || info.CoreType != model.CoreMihomo {
+	if a.FlushingDNS || info.Status != model.CoreRunning {
 		return
 	}
 	a.FlushingDNS = true
@@ -39,7 +39,7 @@ func (a *App) flushSessionCaches(ctx context.Context, session model.CoreInfo) er
 	a.coreOpMu.Lock()
 	defer a.coreOpMu.Unlock()
 	info := a.CM.Info()
-	if a.shuttingDown.Load() || info.Status != model.CoreRunning || info.CoreType != model.CoreMihomo || info.StartedAt != session.StartedAt {
+	if a.shuttingDown.Load() || info.Status != model.CoreRunning || info.StartedAt != session.StartedAt {
 		return context.Canceled
 	}
 	return a.apiClientFor(a.PM.Settings()).FlushDNSCaches(ctx)
@@ -75,7 +75,7 @@ func (a *App) watchDNSNetwork(ctx context.Context) {
 	for {
 		info := a.CM.Info()
 		reconnected := a.networkChanged.Swap(false)
-		if info.Status != model.CoreRunning || info.CoreType != model.CoreMihomo || !a.PM.Settings().FlushDNSOnNetworkChange {
+		if info.Status != model.CoreRunning || !a.PM.Settings().FlushDNSOnNetworkChange {
 			watch = dnsNetworkWatch{}
 		} else if network, ok := networkSignature(); ok && watch.changed(info.StartedAt, network, reconnected) {
 			if err := a.flushSessionCaches(ctx, info); err != nil && ctx.Err() == nil && err != context.Canceled {

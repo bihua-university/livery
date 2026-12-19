@@ -15,11 +15,13 @@ const serviceOpTimeout = 45 * time.Second
 // running Core Service immediately prompts UAC to install or start the service; canceling
 // keeps TUN off so no half-enabled state is persisted.
 func (a *App) SetTUNMode(enable bool) {
+	a.tunPendingServiceRestore.Store(false)
 	if !enable {
 		s := a.PM.Settings()
 		s.TUNEnabled = false
 		_ = a.PM.SaveSettings(s)
 		a.SettingsData.TUNEnabled = false
+		a.RefreshEffectiveFollowSettings()
 		a.RefreshTray()
 		if a.CoreInfo.Status == model.CoreRunning {
 			go a.RestartCore()
@@ -101,6 +103,7 @@ func (a *App) enableTUNAndRestart(toast string) {
 	wasRunning := a.CM.Info().Status == model.CoreRunning
 	a.UpdateUI(func() {
 		a.SettingsData.TUNEnabled = true
+		a.RefreshEffectiveFollowSettings()
 		if toast != "" {
 			a.Notify(toast)
 		}
@@ -113,30 +116,9 @@ func (a *App) enableTUNAndRestart(toast string) {
 	}
 }
 
-// reconcileTUNServiceOnStartup refreshes Core Service state and resets persisted TUNEnabled
-// to false on Windows if neither admin privileges nor a running Core Service are available.
+// reconcileTUNServiceOnStartup reconciles host-local startup state (including Windows Core Service TUN readiness).
 func (a *App) reconcileTUNServiceOnStartup() {
-	svc := a.CM.InspectService()
-	a.UpdateUI(func() {
-		a.ServiceInfo = svc
-	})
-	s := a.PM.Settings()
-	if !s.TUNEnabled || core.IsElevated() {
-		return
-	}
-	if svc.State == model.ServiceUnsupported || svc.State == model.ServiceRunning {
-		return
-	}
-	s.TUNEnabled = false
-	_ = a.PM.SaveSettings(s)
-	a.LogApp("warning", "Core Service is not running; TUN mode was turned off on startup")
-	a.UpdateUI(func() {
-		a.SettingsData.TUNEnabled = false
-		a.Notify(a.Tr("提权服务未运行，已自动关闭 TUN 模式", "Core Service is not running; TUN mode was turned off"))
-		if a.onTrayRefresh != nil {
-			a.onTrayRefresh()
-		}
-	})
+	a.reconcileHostLocalStateOnStartup()
 }
 
 // RefreshServiceInfo updates ServiceInfo asynchronously from the platform Core Service backend.
@@ -184,10 +166,26 @@ func (a *App) InstallCoreService() {
 			return
 		}
 
+		restoreTUN := a.tunPendingServiceRestore.Swap(false)
+		if restoreTUN {
+			s := a.PM.Settings()
+			s.TUNEnabled = true
+			_ = a.PM.SaveSettings(s)
+		}
+
 		a.LogApp("info", "Core Service installed and running")
 		a.UpdateUI(func() {
 			a.ServiceInfo = svc
-			a.Notify(a.Tr("提权服务已就绪", "Core Service is ready"))
+			if restoreTUN {
+				a.SettingsData.TUNEnabled = true
+				a.RefreshEffectiveFollowSettings()
+				a.Notify(a.Tr("提权服务已就绪，已自动恢复 TUN 模式", "Core Service is ready; TUN mode restored"))
+			} else {
+				a.Notify(a.Tr("提权服务已就绪", "Core Service is ready"))
+			}
+			if a.onTrayRefresh != nil {
+				a.onTrayRefresh()
+			}
 		})
 		if wasManagedRunning && !a.shuttingDown.Load() {
 			a.resumeManagedCore()
@@ -230,10 +228,26 @@ func (a *App) StartCoreService() {
 			return
 		}
 
+		restoreTUN := a.tunPendingServiceRestore.Swap(false)
+		if restoreTUN {
+			s := a.PM.Settings()
+			s.TUNEnabled = true
+			_ = a.PM.SaveSettings(s)
+		}
+
 		a.LogApp("info", "Core Service started")
 		a.UpdateUI(func() {
 			a.ServiceInfo = svc
-			a.Notify(a.Tr("提权服务已启动", "Core Service started"))
+			if restoreTUN {
+				a.SettingsData.TUNEnabled = true
+				a.RefreshEffectiveFollowSettings()
+				a.Notify(a.Tr("提权服务已启动，已自动恢复 TUN 模式", "Core Service started; TUN mode restored"))
+			} else {
+				a.Notify(a.Tr("提权服务已启动", "Core Service started"))
+			}
+			if a.onTrayRefresh != nil {
+				a.onTrayRefresh()
+			}
 		})
 		if wasManagedRunning && !a.shuttingDown.Load() {
 			a.resumeManagedCore()
@@ -280,6 +294,7 @@ func (a *App) UninstallCoreService() {
 			return
 		}
 
+		a.tunPendingServiceRestore.Store(false)
 		tunReset := false
 		s := a.PM.Settings()
 		if s.TUNEnabled && !core.IsElevated() {
@@ -293,6 +308,7 @@ func (a *App) UninstallCoreService() {
 			a.ServiceInfo = svc
 			if tunReset {
 				a.SettingsData.TUNEnabled = false
+				a.RefreshEffectiveFollowSettings()
 				a.Notify(a.Tr("提权服务已卸载，已自动关闭 TUN 模式", "Core Service uninstalled; TUN mode was turned off"))
 			} else {
 				a.Notify(a.Tr("提权服务已卸载", "Core Service uninstalled"))

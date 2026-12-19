@@ -23,7 +23,7 @@ const (
 	rulesEmpty
 )
 
-// Rules renders custom override rules and active sing-box routing rules.
+// Rules renders custom override rules and active Mihomo routing rules.
 func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	// The page loads the rules it shows while it shows them, and again as they go stale.
 	ui.WatchFunc(a.Rev, func(_, _ uint64) {

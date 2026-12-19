@@ -1,7 +1,6 @@
 package core
 
 import (
-	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
 	"context"
@@ -19,28 +18,39 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 )
 
+const mihomoReleaseAPIURL = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
+
+var (
+	overrideMihomoReleaseCandidates func(source model.DownloadSource) []model.DownloadCandidate
+	overrideMihomoAssetCandidates   func(source model.DownloadSource, rawURL string) []model.DownloadCandidate
+)
+
+// CoreDownloadOptions configures how DownloadLatest and DownloadLatestTo reach GitHub releases.
+type CoreDownloadOptions struct {
+	Source    model.DownloadSource
+	MixedPort int
+	UseProxy  bool
+}
+
 type releaseAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-func defaultCoreBinaryName(coreType model.CoreType) string {
+func defaultCoreBinaryName() string {
 	targetName := "mihomo"
-	if model.NormalizeCoreType(coreType) == model.CoreSingBox {
-		targetName = "sing-box"
-	}
 	if runtime.GOOS == "windows" {
 		targetName += ".exe"
 	}
 	return targetName
 }
 
-// ResolveCoreDownloadTarget determines the destination directory and binary filename for downloading coreType.
+// ResolveCoreDownloadTarget determines the destination directory and binary filename for downloading Mihomo.
 // When configured is empty, it uses defaultBinDir and the default platform binary name.
 // When configured points to a directory (existing dir, trailing separator, or extensionless Windows path),
 // it places the default binary name inside that directory; otherwise it treats configured as a file path.
-func ResolveCoreDownloadTarget(coreType model.CoreType, defaultBinDir, configured string) (string, string) {
-	defaultName := defaultCoreBinaryName(coreType)
+func ResolveCoreDownloadTarget(defaultBinDir, configured string) (string, string) {
+	defaultName := defaultCoreBinaryName()
 	raw := strings.TrimSpace(configured)
 	if raw == "" {
 		return defaultBinDir, defaultName
@@ -63,114 +73,82 @@ func ResolveCoreDownloadTarget(coreType model.CoreType, defaultBinDir, configure
 	return filepath.Dir(cleaned), filepath.Base(cleaned)
 }
 
-// DownloadLatest downloads and extracts the latest release binary for coreType into binDir.
-func DownloadLatest(ctx context.Context, coreType model.CoreType, binDir string, onProgress func(string)) (string, error) {
-	return DownloadLatestTo(ctx, coreType, binDir, "", onProgress)
+func resolveMihomoReleaseAPICandidates(source model.DownloadSource) []model.DownloadCandidate {
+	if overrideMihomoReleaseCandidates != nil {
+		if cands := overrideMihomoReleaseCandidates(source); len(cands) > 0 {
+			return cands
+		}
+	}
+	return model.ResolveGitHubReleaseCandidates(source, mihomoReleaseAPIURL)
 }
 
-// DownloadLatestTo downloads and extracts the latest release binary for coreType into targetDir/targetName.
+func resolveMihomoAssetCandidates(source model.DownloadSource, rawURL string) []model.DownloadCandidate {
+	if overrideMihomoAssetCandidates != nil {
+		if cands := overrideMihomoAssetCandidates(source, rawURL); len(cands) > 0 {
+			return cands
+		}
+	}
+	return model.ResolveGitHubReleaseCandidates(source, rawURL)
+}
+
+// DownloadLatest downloads and extracts the latest Mihomo release binary into binDir.
+func DownloadLatest(ctx context.Context, binDir string, opts CoreDownloadOptions, onProgress func(string)) (string, error) {
+	return DownloadLatestTo(ctx, binDir, "", opts, onProgress)
+}
+
+// DownloadLatestTo downloads and extracts the latest Mihomo release binary into targetDir/targetName.
 // If targetName is empty, the default platform binary filename is used.
-func DownloadLatestTo(ctx context.Context, coreType model.CoreType, targetDir, targetName string, onProgress func(string)) (string, error) {
+// Cancellation via ctx aborts the active HTTP request immediately without attempting fallback URLs.
+func DownloadLatestTo(ctx context.Context, targetDir, targetName string, opts CoreDownloadOptions, onProgress func(string)) (string, error) {
 	if onProgress == nil {
 		onProgress = func(string) {}
 	}
-	ct := model.NormalizeCoreType(coreType)
-	coreName := model.CoreDisplayName(ct)
-	onProgress(fmt.Sprintf("Querying latest %s release...", coreName))
+	src := model.NormalizeDownloadSource(opts.Source)
+	modeLabel := "CN Mirror"
+	if src == model.DownloadSourceGitHub {
+		modeLabel = "GitHub Direct"
+	}
+	onProgress(fmt.Sprintf("Querying latest Mihomo release (%s)...", modeLabel))
 
-	apiURL := "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
-	if ct == model.CoreSingBox {
-		apiURL = "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+	directClient, proxyClient := newDownloadClients(opts.MixedPort, opts.UseProxy, 90*time.Second)
+	defer directClient.CloseIdleConnections()
+	if proxyClient != nil {
+		defer proxyClient.CloseIdleConnections()
 	}
 
-	tr := &http.Transport{}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 90 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	rel, err := fetchLatestMihomoRelease(ctx, directClient, proxyClient, resolveMihomoReleaseAPICandidates(src))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "Livery")
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
-	}
-
-	var rel struct {
-		TagName string         `json:"tag_name"`
-		Assets  []releaseAsset `json:"assets"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return "", err
-	}
-
-	var downloadURL, assetName string
-	if ct == model.CoreSingBox {
-		suffix := platformAssetSuffix()
-		if suffix == "" {
-			return "", fmt.Errorf("unsupported platform %s/%s for auto-download", runtime.GOOS, runtime.GOARCH)
-		}
-		for _, a := range rel.Assets {
-			if strings.HasSuffix(a.Name, suffix) && !strings.Contains(a.Name, "with-core") {
-				downloadURL = a.BrowserDownloadURL
-				assetName = a.Name
-				break
-			}
-		}
-		if downloadURL == "" {
-			return "", fmt.Errorf("no release asset matching *%s found in %s", suffix, rel.TagName)
-		}
-	} else {
-		downloadURL, assetName = selectMihomoAsset(rel.Assets, rel.TagName)
-		if downloadURL == "" {
-			return "", fmt.Errorf("no mihomo release asset matching %s/%s found in %s", runtime.GOOS, runtime.GOARCH, rel.TagName)
-		}
+	downloadURL, assetName := selectMihomoAsset(rel.Assets, rel.TagName)
+	if downloadURL == "" {
+		return "", fmt.Errorf("no mihomo release asset matching %s/%s found in %s", runtime.GOOS, runtime.GOARCH, rel.TagName)
 	}
 
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return "", err
 	}
 
-	onProgress(fmt.Sprintf("Downloading %s...", assetName))
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	onProgress(fmt.Sprintf("Downloading %s (%s)...", assetName, modeLabel))
+	archivePath, archiveSize, err := downloadArchiveWithFallback(
+		ctx,
+		directClient,
+		proxyClient,
+		resolveMihomoAssetCandidates(src, downloadURL),
+		targetDir,
+	)
 	if err != nil {
 		return "", err
-	}
-	dlReq.Header.Set("User-Agent", "Livery")
-	dlResp, err := client.Do(dlReq)
-	if err != nil {
-		return "", err
-	}
-	defer dlResp.Body.Close()
-	if dlResp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download failed with HTTP %d", dlResp.StatusCode)
-	}
-
-	archiveFile, err := os.CreateTemp(targetDir, "livery-archive-*")
-	if err != nil {
-		return "", err
-	}
-	archivePath := archiveFile.Name()
-	archiveSize, copyErr := io.Copy(archiveFile, io.LimitReader(dlResp.Body, 128<<20))
-	closeErr := archiveFile.Close()
-	if copyErr != nil {
-		_ = os.Remove(archivePath)
-		return "", copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(archivePath)
-		return "", closeErr
 	}
 	defer os.Remove(archivePath)
 
-	onProgress(fmt.Sprintf("Extracting %s binary...", coreName))
-	archiveTargetName := defaultCoreBinaryName(ct)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+
+	onProgress("Extracting Mihomo binary...")
+	archiveTargetName := defaultCoreBinaryName()
 	destName := strings.TrimSpace(targetName)
 	if destName == "" {
 		destName = archiveTargetName
@@ -180,9 +158,7 @@ func DownloadLatestTo(ctx context.Context, coreType model.CoreType, targetDir, t
 
 	switch {
 	case strings.HasSuffix(assetName, ".zip"):
-		err = extractFromZipFile(archivePath, archiveSize, archiveTargetName, ct, tmpPath)
-	case strings.HasSuffix(assetName, ".tar.gz"):
-		err = extractFromTarGzFile(archivePath, archiveTargetName, tmpPath)
+		err = extractFromZipFile(archivePath, archiveSize, archiveTargetName, tmpPath)
 	case strings.HasSuffix(assetName, ".gz"):
 		err = extractFromGzipFile(archivePath, tmpPath)
 	default:
@@ -193,11 +169,132 @@ func DownloadLatestTo(ctx context.Context, coreType model.CoreType, targetDir, t
 		return "", err
 	}
 
+	if ctx.Err() != nil {
+		_ = os.Remove(tmpPath)
+		return "", ctx.Err()
+	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
 	return destPath, nil
+}
+
+type mihomoRelease struct {
+	TagName string         `json:"tag_name"`
+	Assets  []releaseAsset `json:"assets"`
+}
+
+func fetchLatestMihomoRelease(
+	ctx context.Context,
+	directClient, proxyClient *http.Client,
+	candidates []model.DownloadCandidate,
+) (mihomoRelease, error) {
+	var lastErr error
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			return mihomoRelease{}, ctx.Err()
+		}
+		rel, err := fetchMihomoReleaseFromURL(ctx, clientForCandidate(c, directClient, proxyClient), c.URL)
+		if err == nil {
+			return rel, nil
+		}
+		if ctx.Err() != nil {
+			return mihomoRelease{}, ctx.Err()
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		return mihomoRelease{}, errors.New("no release API URL configured")
+	}
+	return mihomoRelease{}, lastErr
+}
+
+func fetchMihomoReleaseFromURL(ctx context.Context, client *http.Client, apiURL string) (mihomoRelease, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return mihomoRelease{}, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Livery")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return mihomoRelease{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return mihomoRelease{}, fmt.Errorf("release API returned HTTP %d", resp.StatusCode)
+	}
+
+	var rel mihomoRelease
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return mihomoRelease{}, err
+	}
+	return rel, nil
+}
+
+func downloadArchiveWithFallback(
+	ctx context.Context,
+	directClient, proxyClient *http.Client,
+	candidates []model.DownloadCandidate,
+	targetDir string,
+) (string, int64, error) {
+	var lastErr error
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		path, size, err := downloadArchiveFromURL(ctx, clientForCandidate(c, directClient, proxyClient), c.URL, targetDir)
+		if err == nil {
+			return path, size, nil
+		}
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		return "", 0, errors.New("no release asset URL configured")
+	}
+	return "", 0, lastErr
+}
+
+func downloadArchiveFromURL(ctx context.Context, client *http.Client, downloadURL, targetDir string) (string, int64, error) {
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	dlReq.Header.Set("User-Agent", "Livery")
+	dlResp, err := client.Do(dlReq)
+	if err != nil {
+		return "", 0, err
+	}
+	defer dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK {
+		return "", 0, fmt.Errorf("download failed with HTTP %d", dlResp.StatusCode)
+	}
+
+	archiveFile, err := os.CreateTemp(targetDir, "livery-archive-*")
+	if err != nil {
+		return "", 0, err
+	}
+	archivePath := archiveFile.Name()
+	archiveSize, copyErr := io.Copy(archiveFile, io.LimitReader(dlResp.Body, 128<<20))
+	closeErr := archiveFile.Close()
+	if copyErr != nil {
+		_ = os.Remove(archivePath)
+		return "", 0, copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(archivePath)
+		return "", 0, closeErr
+	}
+	if ctx.Err() != nil {
+		_ = os.Remove(archivePath)
+		return "", 0, ctx.Err()
+	}
+	return archivePath, archiveSize, nil
 }
 
 func selectMihomoAsset(assets []releaseAsset, tagName string) (string, string) {
@@ -238,27 +335,6 @@ func selectMihomoAsset(assets []releaseAsset, tagName string) (string, string) {
 	return bestURL, bestName
 }
 
-func platformAssetSuffix() string {
-	osPart := runtime.GOOS
-	archPart := runtime.GOARCH
-	switch osPart {
-	case "windows":
-		ext := ".zip"
-		if archPart == "amd64" || archPart == "arm64" || archPart == "386" {
-			return fmt.Sprintf("windows-%s%s", archPart, ext)
-		}
-	case "darwin":
-		if archPart == "amd64" || archPart == "arm64" {
-			return fmt.Sprintf("darwin-%s.tar.gz", archPart)
-		}
-	case "linux":
-		if archPart == "amd64" || archPart == "arm64" {
-			return fmt.Sprintf("linux-%s.tar.gz", archPart)
-		}
-	}
-	return ""
-}
-
 func writeStreamToFile(r io.Reader, destPath string, limit int64) error {
 	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
@@ -272,7 +348,7 @@ func writeStreamToFile(r io.Reader, destPath string, limit int64) error {
 	return closeErr
 }
 
-func extractFromZipFile(archivePath string, size int64, target string, coreType model.CoreType, destPath string) error {
+func extractFromZipFile(archivePath string, size int64, target, destPath string) error {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -293,23 +369,21 @@ func extractFromZipFile(archivePath string, size int64, target string, coreType 
 			return writeStreamToFile(rc, destPath, 256<<20)
 		}
 	}
-	if model.NormalizeCoreType(coreType) == model.CoreMihomo {
-		for _, entry := range zr.File {
-			if entry.FileInfo().IsDir() {
-				continue
+	for _, entry := range zr.File {
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(entry.Name))
+		if strings.HasPrefix(base, "mihomo") && (runtime.GOOS != "windows" || strings.HasSuffix(base, ".exe")) {
+			rc, err := entry.Open()
+			if err != nil {
+				return err
 			}
-			base := strings.ToLower(filepath.Base(entry.Name))
-			if strings.HasPrefix(base, "mihomo") && (runtime.GOOS != "windows" || strings.HasSuffix(base, ".exe")) {
-				rc, err := entry.Open()
-				if err != nil {
-					return err
-				}
-				defer rc.Close()
-				return writeStreamToFile(rc, destPath, 256<<20)
-			}
+			defer rc.Close()
+			return writeStreamToFile(rc, destPath, 256<<20)
 		}
 	}
-	return fmt.Errorf("%s binary not found inside zip archive", model.CoreDisplayName(coreType))
+	return errors.New("Mihomo binary not found inside zip archive")
 }
 
 func extractFromGzipFile(archivePath, destPath string) error {
@@ -325,33 +399,4 @@ func extractFromGzipFile(archivePath, destPath string) error {
 	}
 	defer gz.Close()
 	return writeStreamToFile(gz, destPath, 256<<20)
-}
-
-func extractFromTarGzFile(archivePath, target, destPath string) error {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if filepath.Base(hdr.Name) == target && hdr.Typeflag == tar.TypeReg {
-			return writeStreamToFile(tr, destPath, 256<<20)
-		}
-	}
-	return errors.New("sing-box binary not found inside tar.gz archive")
 }

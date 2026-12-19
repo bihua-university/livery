@@ -91,6 +91,8 @@ type Palette struct {
 	DestructiveSurfaceFg      style.Color
 	ProgressSurface           style.Color
 	ProgressSurfaceForeground style.Color
+	ScriptSurface             style.Color
+	ScriptSurfaceForeground   style.Color
 
 	// Telemetry chart series
 	ChartDown style.Color
@@ -158,6 +160,8 @@ func Light() Palette {
 		DestructiveSurfaceFg:      style.Hex("#b42020"),
 		ProgressSurface:           style.Hex("#ebf4ff"),
 		ProgressSurfaceForeground: style.Hex("#0867ce"),
+		ScriptSurface:             style.Hex("#f3eeff"),
+		ScriptSurfaceForeground:   style.Hex("#6941c6"),
 		ChartDown:                 style.Hex("#0b7fff"),
 		ChartUp:                   style.Hex("#1e8a3e"),
 	}
@@ -257,6 +261,8 @@ func Dark() Palette {
 		DestructiveSurfaceFg:      style.Hex("#ff8585"),
 		ProgressSurface:           style.RGBA(70, 130, 240, 0.16),
 		ProgressSurfaceForeground: style.Hex("#8fc0ff"),
+		ScriptSurface:             style.RGBA(158, 119, 237, 0.18),
+		ScriptSurfaceForeground:   style.Hex("#c4b5fd"),
 		ChartDown:                 style.Hex("#4099ff"),
 		ChartUp:                   style.Hex("#46bf72"),
 	}

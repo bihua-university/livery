@@ -26,12 +26,12 @@ func runHelperCore() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
-	case "version":
-		fmt.Println("sing-box version 1.14.4")
+	case "-v":
+		fmt.Println("Mihomo Meta v1.19.34 windows amd64")
 		os.Exit(0)
-	case "check":
+	case "-t":
 		os.Exit(0)
-	case "run":
+	case "-d":
 		modeFile := os.Getenv("LIVERY_TEST_MODE_FILE")
 		mode := ""
 		if modeFile != "" {
@@ -40,10 +40,10 @@ func runHelperCore() {
 			}
 		}
 		if mode == "fail-bind" {
-			fmt.Fprintln(os.Stderr, "FATAL[0000] start service: start inbound: listen tcp 127.0.0.1:7890: bind: address already in use")
+			fmt.Fprintln(os.Stderr, "FATAL[0000] start inbound: listen tcp 127.0.0.1:7890: bind: address already in use")
 			os.Exit(1)
 		}
-		fmt.Fprintln(os.Stdout, "INFO[0000] sing-box started")
+		fmt.Fprintln(os.Stdout, "INFO[0000] mihomo started")
 		time.Sleep(10 * time.Second)
 		os.Exit(0)
 	default:
@@ -53,26 +53,8 @@ func runHelperCore() {
 
 func TestParseVersionOutput(t *testing.T) {
 	mihomoOut := "Mihomo Meta v1.19.3 windows amd64 with go1.24.0 Tue Mar 18 00:00:00 UTC 2025\n"
-	if got := parseVersionOutput(model.CoreMihomo, mihomoOut); got != "1.19.3" {
+	if got := parseVersionOutput(mihomoOut); got != "1.19.3" {
 		t.Fatalf("expected mihomo version 1.19.3, got %q", got)
-	}
-
-	sbOut := "sing-box version 1.11.4\nEnvironment: go1.23.6\n"
-	if got := parseVersionOutput(model.CoreSingBox, sbOut); got != "1.11.4" {
-		t.Fatalf("expected sing-box version 1.11.4, got %q", got)
-	}
-}
-
-func TestManagerCoreTypeDefaultsToMihomoAndSwitches(t *testing.T) {
-	dir := t.TempDir()
-	mgr := NewManager(dir, dir, nil, nil)
-	if mgr.Info().CoreType != model.CoreMihomo {
-		t.Fatalf("expected initial CoreType mihomo, got %q", mgr.Info().CoreType)
-	}
-
-	info := mgr.SetCoreType(model.CoreSingBox, "")
-	if info.CoreType != model.CoreSingBox {
-		t.Fatalf("expected CoreType sing-box after switch, got %q", info.CoreType)
 	}
 }
 
@@ -133,8 +115,8 @@ func TestManagerUnexpectedExitAndRestartDoesNotDeadlock(t *testing.T) {
 	if err := os.WriteFile(modeFile, []byte("fail-bind"), 0o644); err != nil {
 		t.Fatalf("write mode file: %v", err)
 	}
-	cfgFile := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgFile, []byte("{}"), 0o644); err != nil {
+	cfgFile := filepath.Join(dir, "runtime.yaml")
+	if err := os.WriteFile(cfgFile, []byte("mixed-port: 7890\n"), 0o644); err != nil {
 		t.Fatalf("write config file: %v", err)
 	}
 
@@ -146,7 +128,7 @@ func TestManagerUnexpectedExitAndRestartDoesNotDeadlock(t *testing.T) {
 		logs     []model.LogEntry
 		errState = make(chan model.CoreInfo, 4)
 	)
-	mgr := NewManager(dir, dir, func(info model.CoreInfo) {
+	mgr := NewManagerWithConfig(exe, "", dir, dir, func(info model.CoreInfo) {
 		if info.Status == model.CoreError {
 			select {
 			case errState <- info:
@@ -158,7 +140,6 @@ func TestManagerUnexpectedExitAndRestartDoesNotDeadlock(t *testing.T) {
 		logs = append(logs, entry)
 		mu.Unlock()
 	})
-	mgr.SetCoreType(model.CoreSingBox, exe)
 
 	if err := mgr.Start(cfgFile); err != nil {
 		t.Fatalf("Start failed before process spawn: %v", err)
@@ -222,10 +203,10 @@ func TestManagerUnexpectedExitAndRestartDoesNotDeadlock(t *testing.T) {
 
 func TestResolveCoreDownloadTargetAndDirResolution(t *testing.T) {
 	defaultBin := filepath.Join(t.TempDir(), "bin")
-	defaultName := defaultCoreBinaryName(model.CoreSingBox)
+	defaultName := defaultCoreBinaryName()
 
 	// 1. Blank uses defaultBin + defaultName.
-	dir, name := ResolveCoreDownloadTarget(model.CoreSingBox, defaultBin, "")
+	dir, name := ResolveCoreDownloadTarget(defaultBin, "")
 	if dir != defaultBin || name != defaultName {
 		t.Fatalf("blank target = (%q, %q), want (%q, %q)", dir, name, defaultBin, defaultName)
 	}
@@ -235,16 +216,16 @@ func TestResolveCoreDownloadTargetAndDirResolution(t *testing.T) {
 	if err := os.MkdirAll(customDir, 0o755); err != nil {
 		t.Fatalf("mkdir customDir: %v", err)
 	}
-	dir, name = ResolveCoreDownloadTarget(model.CoreSingBox, defaultBin, customDir)
+	dir, name = ResolveCoreDownloadTarget(defaultBin, customDir)
 	if dir != customDir || name != defaultName {
 		t.Fatalf("existing dir target = (%q, %q), want (%q, %q)", dir, name, customDir, defaultName)
 	}
 
 	// 3. Explicit file path preserves directory and custom filename.
-	customFile := filepath.Join(customDir, "my-sing-box.exe")
-	dir, name = ResolveCoreDownloadTarget(model.CoreSingBox, defaultBin, customFile)
-	if dir != customDir || name != "my-sing-box.exe" {
-		t.Fatalf("file target = (%q, %q), want (%q, %q)", dir, name, customDir, "my-sing-box.exe")
+	customFile := filepath.Join(customDir, "my-mihomo.exe")
+	dir, name = ResolveCoreDownloadTarget(defaultBin, customFile)
+	if dir != customDir || name != "my-mihomo.exe" {
+		t.Fatalf("file target = (%q, %q), want (%q, %q)", dir, name, customDir, "my-mihomo.exe")
 	}
 
 	// 4. resolveBinary finds binary inside custom directory and falls back to default binDir.
@@ -254,7 +235,7 @@ func TestResolveCoreDownloadTargetAndDirResolution(t *testing.T) {
 	if err := os.WriteFile(binInCustomDir, []byte("stub"), 0o755); err != nil {
 		t.Fatalf("write custom dir bin: %v", err)
 	}
-	gotPath, ok := mgr.resolveBinary(model.CoreSingBox, customDir)
+	gotPath, ok := mgr.resolveBinary(customDir)
 	if !ok || gotPath != binInCustomDir {
 		t.Fatalf("resolveBinary(customDir) = (%q, %v), want (%q, true)", gotPath, ok, binInCustomDir)
 	}
@@ -267,20 +248,20 @@ func TestResolveCoreDownloadTargetAndDirResolution(t *testing.T) {
 		t.Fatalf("write default bin: %v", err)
 	}
 	emptyDir := t.TempDir()
-	gotFallback, ok := mgr.resolveBinary(model.CoreSingBox, emptyDir)
+	gotFallback, ok := mgr.resolveBinary(emptyDir)
 	if !ok || gotFallback != binInDefault {
 		t.Fatalf("resolveBinary fallback to defaultBin = (%q, %v), want (%q, true)", gotFallback, ok, binInDefault)
 	}
 
-	// 5. SetGeoDataDir overrides both sing-box and mihomo work dirs and clears back to default.
+	// 5. SetGeoDataDir overrides the Mihomo work dir and clears back to default.
 	geoDir := filepath.Join(t.TempDir(), "geo")
 	mgr.SetGeoDataDir(geoDir)
-	if mgr.singBoxWorkDir() != geoDir || mgr.mihomoWorkDir() != geoDir {
-		t.Fatalf("expected SetGeoDataDir %q, got singBox=%q mihomo=%q", geoDir, mgr.singBoxWorkDir(), mgr.mihomoWorkDir())
+	if mgr.mihomoWorkDir() != geoDir {
+		t.Fatalf("expected SetGeoDataDir %q, got mihomo=%q", geoDir, mgr.mihomoWorkDir())
 	}
 	mgr.SetGeoDataDir("")
-	if mgr.singBoxWorkDir() != workDir || mgr.mihomoWorkDir() != filepath.Join(workDir, "mihomo") {
-		t.Fatalf("expected default workDirs after reset, got singBox=%q mihomo=%q", mgr.singBoxWorkDir(), mgr.mihomoWorkDir())
+	if mgr.mihomoWorkDir() != filepath.Join(workDir, "mihomo") {
+		t.Fatalf("expected default workDir after reset, got mihomo=%q", mgr.mihomoWorkDir())
 	}
 }
 
@@ -291,13 +272,13 @@ func TestManagerCloseTerminatesProcessAndBlocksFutureStarts(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 	dir := t.TempDir()
-	cfgFile := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgFile, []byte("{}"), 0o644); err != nil {
+	cfgFile := filepath.Join(dir, "runtime.yaml")
+	if err := os.WriteFile(cfgFile, []byte("mixed-port: 7890\n"), 0o644); err != nil {
 		t.Fatalf("write config file: %v", err)
 	}
 	t.Setenv("LIVERY_TEST_HELPER", "1")
 
-	mgr := NewManagerWithConfig(model.CoreSingBox, exe, "", dir, dir, nil, nil)
+	mgr := NewManagerWithConfig(exe, "", dir, dir, nil, nil)
 	if err := mgr.Start(cfgFile); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

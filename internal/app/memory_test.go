@@ -21,15 +21,11 @@ func TestSampleProcessPrivateMemory(t *testing.T) {
 func TestIsManagedCoreExecutablePath(t *testing.T) {
 	binDir := filepath.Join(t.TempDir(), "bin")
 	mihomoInBin := filepath.Join(binDir, "mihomo.exe")
-	singBoxInBin := filepath.Join(binDir, "sing-box.exe")
 	otherMihomo := filepath.Join(t.TempDir(), "other", "mihomo.exe")
 	unrelatedTest := filepath.Join(binDir, "main.test.exe")
 
 	if !isManagedCoreExecutablePath(mihomoInBin, binDir, "") {
 		t.Fatalf("expected %q inside binDir to be recognized as managed core", mihomoInBin)
-	}
-	if !isManagedCoreExecutablePath(singBoxInBin, binDir, "") {
-		t.Fatalf("expected %q inside binDir to be recognized as managed core", singBoxInBin)
 	}
 	if isManagedCoreExecutablePath(otherMihomo, binDir, "") {
 		t.Fatalf("expected %q outside binDir without configuredPath to not be managed", otherMihomo)

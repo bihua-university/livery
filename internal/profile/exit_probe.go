@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/bihua-university/livery/internal/model"
 )
@@ -113,57 +112,4 @@ func addMihomoExitProbe(cfg map[string]any, probe model.ExitProbe) {
 		"users":  []any{map[string]any{"username": probe.Username, "password": probe.Password}},
 		"proxy":  model.ExitProbeGroup,
 	})
-}
-
-// addSingBoxExitProbe opens the exit probe's entry in a sing-box config: a mixed inbound on the
-// loopback, behind its own login, routed before every other rule to a selector of a direct
-// outbound tagged as Mihomo's built-in one is, and every node. Groups stay out of the selector:
-// what it measures is a node.
-func addSingBoxExitProbe(cfg map[string]any, probe model.ExitProbe) {
-	if probe.Port <= 0 {
-		return
-	}
-	if !hasNamedEntry(cfg["outbounds"], "tag", model.ExitProbeDirect) {
-		cfg["outbounds"] = append(toSlice(cfg["outbounds"]), map[string]any{"type": "direct", "tag": model.ExitProbeDirect})
-	}
-	members := []string{model.ExitProbeDirect}
-	for _, raw := range toSlice(cfg["outbounds"]) {
-		ob, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		switch strings.ToLower(strVal(ob["type"])) {
-		case "selector", "urltest", "direct", "block", "dns":
-			continue
-		}
-		if tag := strVal(ob["tag"]); tag != "" && tag != model.ExitProbeGroup {
-			members = append(members, tag)
-		}
-	}
-	for _, raw := range toSlice(cfg["endpoints"]) {
-		if ep, ok := raw.(map[string]any); ok && strVal(ep["tag"]) != "" {
-			members = append(members, strVal(ep["tag"]))
-		}
-	}
-	cfg["outbounds"] = append(withoutNamed(cfg["outbounds"], "tag", model.ExitProbeGroup), map[string]any{
-		"type":      "selector",
-		"tag":       model.ExitProbeGroup,
-		"outbounds": members,
-	})
-	cfg["inbounds"] = append(withoutNamed(cfg["inbounds"], "tag", exitProbeInbound), map[string]any{
-		"type":        "mixed",
-		"tag":         exitProbeInbound,
-		"listen":      model.ExitProbeHost,
-		"listen_port": probe.Port,
-		"users":       []any{map[string]any{"username": probe.Username, "password": probe.Password}},
-	})
-	route, _ := cfg["route"].(map[string]any)
-	if route == nil {
-		route = map[string]any{}
-	}
-	route["rules"] = append([]any{map[string]any{
-		"inbound":  []string{exitProbeInbound},
-		"outbound": model.ExitProbeGroup,
-	}}, toSlice(route["rules"])...)
-	cfg["route"] = route
 }
