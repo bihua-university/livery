@@ -10,8 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::protocol::{
-    CoreType, LogStream, PROTOCOL_VERSION, Request, Response, SERVICE_VERSION, ValidatedStart,
-    validate_start,
+    LogStream, PROTOCOL_VERSION, Request, Response, SERVICE_VERSION, ValidatedStart, validate_start,
 };
 use crate::win32::{
     CREATE_NO_WINDOW, EventSignal, PipeEvent, PipeHandle, PipeServer, ProcessJob,
@@ -23,7 +22,6 @@ const LOG_CHANNEL_CAPACITY: usize = 256;
 
 struct ActiveCore {
     session_id: u64,
-    core_type: CoreType,
     pid: u32,
     job: Arc<ProcessJob>,
     signal: Arc<SessionSignal>,
@@ -62,7 +60,6 @@ impl CoreSupervisor {
                 protocol_version: PROTOCOL_VERSION,
                 service_version: SERVICE_VERSION.to_string(),
                 running: true,
-                core_type: Some(active.core_type),
                 pid: active.pid,
                 memory_bytes: query_process_private_memory(active.pid),
                 last_error: String::new(),
@@ -71,7 +68,6 @@ impl CoreSupervisor {
                 protocol_version: PROTOCOL_VERSION,
                 service_version: SERVICE_VERSION.to_string(),
                 running: false,
-                core_type: None,
                 pid: 0,
                 memory_bytes: 0,
                 last_error: guard.last_error.clone(),
@@ -210,7 +206,7 @@ pub fn run_pipe_server(pipe_name: &str, stop: EventSignal) -> Result<(), String>
     Ok(())
 }
 
-type StartValidator = fn(CoreType, &str, &str, &str) -> Result<ValidatedStart, String>;
+type StartValidator = fn(&str, &str, &str) -> Result<ValidatedStart, String>;
 
 fn handle_client(
     pipe: PipeHandle,
@@ -261,12 +257,11 @@ fn handle_client(
             signal.cancel_io.signal();
         }
         Request::Start {
-            core_type,
             binary_path,
             config_path,
             work_dir,
         } => {
-            let validated = match validator(core_type, &binary_path, &config_path, &work_dir) {
+            let validated = match validator(&binary_path, &config_path, &work_dir) {
                 Ok(v) => v,
                 Err(message) => {
                     let _ = write_response(&pipe, &write_ev, &Response::Error { message });
@@ -329,7 +324,6 @@ fn run_core_session(
         guard.last_error.clear();
         guard.active = Some(ActiveCore {
             session_id,
-            core_type: validated.core_type,
             pid,
             job: Arc::clone(&job),
             signal: Arc::clone(&signal),
@@ -503,7 +497,11 @@ fn run_core_session(
     );
 }
 
-fn spawn_log_pump<R: Read + Send + 'static>(pipe: R, stream: LogStream, signal: Arc<SessionSignal>) {
+fn spawn_log_pump<R: Read + Send + 'static>(
+    pipe: R,
+    stream: LogStream,
+    signal: Arc<SessionSignal>,
+) {
     let _ = thread::Builder::new().spawn(move || {
         let mut reader = BufReader::new(pipe);
         let mut line = String::new();
@@ -609,24 +607,34 @@ mod tests {
         fn connect(pipe_name: &str) -> Result<Self, Box<dyn std::error::Error>> {
             let pipe = connect_pipe_client(pipe_name)?;
             Ok(Self {
-                reader: PipeLineReader::new(pipe.clone(), PipeHandle::new_event()?, EventSignal::new()?),
+                reader: PipeLineReader::new(
+                    pipe.clone(),
+                    PipeHandle::new_event()?,
+                    EventSignal::new()?,
+                ),
                 pipe,
                 wev: PipeHandle::new_event()?,
             })
         }
 
         fn send(&self, req: &Request) -> io::Result<()> {
-            write_raw(&self.pipe, &self.wev, &serde_json::to_string(req).map_err(io::Error::other)?)
+            write_raw(
+                &self.pipe,
+                &self.wev,
+                &serde_json::to_string(req).map_err(io::Error::other)?,
+            )
         }
 
         fn next(&mut self) -> Result<Response, Box<dyn std::error::Error>> {
-            let line = self.reader.read_bounded_line(MAX_REQUEST_BYTES).ok_or("pipe EOF")?;
+            let line = self
+                .reader
+                .read_bounded_line(MAX_REQUEST_BYTES)
+                .ok_or("pipe EOF")?;
             Ok(serde_json::from_str(line.trim())?)
         }
 
         fn start_cmd(&mut self, script: &str) -> Result<u32, Box<dyn std::error::Error>> {
             self.send(&Request::Start {
-                core_type: CoreType::Mihomo,
                 binary_path: r"C:\Windows\System32\cmd.exe".to_string(),
                 config_path: script.to_string(),
                 work_dir: String::new(),
@@ -642,7 +650,10 @@ mod tests {
         pipe.write_all(format!("{json}\n").as_bytes(), ev)
     }
 
-    fn spawn_test_server(pipe_name: &str, stop: &EventSignal) -> thread::JoinHandle<Result<(), String>> {
+    fn spawn_test_server(
+        pipe_name: &str,
+        stop: &EventSignal,
+    ) -> thread::JoinHandle<Result<(), String>> {
         let pipe = pipe_name.to_string();
         let stop = stop.clone();
         thread::spawn(move || {
@@ -656,12 +667,11 @@ mod tests {
                 let sig = Arc::new(SessionSignal::new(EventSignal::new()?));
                 sessions.push(Arc::clone(&sig));
                 thread::spawn(move || {
-                    handle_client(connected, sup, sstop, sig, |core_type, bin, script, _| {
+                    handle_client(connected, sup, sstop, sig, |bin, script, _| {
                         if bin != r"C:\Windows\System32\cmd.exe" {
                             return Err("rejected by test validator".to_string());
                         }
                         Ok(ValidatedStart {
-                            core_type,
                             binary_path: std::path::PathBuf::from(bin),
                             args: vec!["/C".to_string(), script.to_string()],
                         })
@@ -692,7 +702,14 @@ mod tests {
         // Version and malformed JSON handling.
         let mut vc = TestClient::connect(&pipe_name)?;
         vc.send(&Request::Version)?;
-        assert!(matches!(vc.next()?, Response::Ok { protocol_version: PROTOCOL_VERSION, running: false, .. }));
+        assert!(matches!(
+            vc.next()?,
+            Response::Ok {
+                protocol_version: PROTOCOL_VERSION,
+                running: false,
+                ..
+            }
+        ));
         let bad = TestClient::connect(&pipe_name)?;
         write_raw(&bad.pipe, &bad.wev, "{not-json")?;
         let mut bad = bad;
@@ -702,12 +719,17 @@ mod tests {
         let mut sess = TestClient::connect(&pipe_name)?;
         let pid = sess.start_cmd("echo hello-from-core & ping -n 20 127.0.0.1 >nul")?;
         assert!(matches!(sess.next()?, Response::Log { .. }));
-        assert!(matches!(query_status(&pipe_name)?, Response::Ok { running: true, pid: p, .. } if p == pid));
+        assert!(
+            matches!(query_status(&pipe_name)?, Response::Ok { running: true, pid: p, .. } if p == pid)
+        );
         drop(sess);
         let mut stopped = false;
         for _ in 0..30 {
             thread::sleep(Duration::from_millis(50));
-            if matches!(query_status(&pipe_name)?, Response::Ok { running: false, .. }) {
+            if matches!(
+                query_status(&pipe_name)?,
+                Response::Ok { running: false, .. }
+            ) {
                 stopped = true;
                 break;
             }
@@ -716,7 +738,8 @@ mod tests {
 
         // Log burst (>256 lines) + in-band Stop on the same duplex pipe must not deadlock.
         let mut burst = TestClient::connect(&pipe_name)?;
-        let _ = burst.start_cmd("(for /L %i in (1,1,320) do @echo burst-%i) & ping -n 20 127.0.0.1 >nul")?;
+        let _ = burst
+            .start_cmd("(for /L %i in (1,1,320) do @echo burst-%i) & ping -n 20 127.0.0.1 >nul")?;
         for _ in 0..5 {
             assert!(matches!(burst.next()?, Response::Log { .. }));
         }
@@ -736,17 +759,27 @@ mod tests {
         let mut s2 = TestClient::connect(&pipe_name)?;
         let pid2 = s2.start_cmd("ping -n 20 127.0.0.1 >nul")?;
         assert!(matches!(s1.next()?, Response::Exited { stopped: true, .. }));
-        assert!(matches!(query_status(&pipe_name)?, Response::Ok { running: true, pid: p, .. } if p == pid2));
+        assert!(
+            matches!(query_status(&pipe_name)?, Response::Ok { running: true, pid: p, .. } if p == pid2)
+        );
 
         // Failing child captures exit code and trailing stderr error.
         let mut failing = TestClient::connect(&pipe_name)?;
         let _ = failing.start_cmd("echo FATAL boom 1>&2 & exit /b 7")?;
         let mut saw_err = false;
         while let Ok(ev) = failing.next() {
-            if let Response::Exited { code, stopped, last_error } = ev {
+            if let Response::Exited {
+                code,
+                stopped,
+                last_error,
+            } = ev
+            {
                 assert_eq!(code, Some(7));
                 assert!(!stopped);
-                assert!(last_error.contains("FATAL boom"), "unexpected last_error: {last_error:?}");
+                assert!(
+                    last_error.contains("FATAL boom"),
+                    "unexpected last_error: {last_error:?}"
+                );
                 saw_err = true;
                 break;
             }
@@ -756,8 +789,14 @@ mod tests {
         // Stop signal wakes ConnectNamedPipe promptly.
         let t0 = Instant::now();
         stop.signal();
-        server_thread.join().map_err(|_| "server thread panicked")??;
-        assert!(t0.elapsed() < Duration::from_secs(2), "shutdown took {:?}", t0.elapsed());
+        server_thread
+            .join()
+            .map_err(|_| "server thread panicked")??;
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "shutdown took {:?}",
+            t0.elapsed()
+        );
         Ok(())
     }
 }

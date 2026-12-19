@@ -175,7 +175,9 @@ pub struct PipeHandle {
 
 impl PipeHandle {
     pub fn new_event() -> io::Result<PipeEvent> {
-        create_manual_event().map(PipeEvent).map_err(io::Error::other)
+        create_manual_event()
+            .map(PipeEvent)
+            .map_err(io::Error::other)
     }
 
     /// Reads bytes using overlapped I/O, returning `Ok(0)` on EOF/broken pipe or when `cancel` fires.
@@ -256,7 +258,8 @@ impl PipeHandle {
             let chunk = u32::try_from(data.len()).unwrap_or(u32::MAX);
             let mut written = 0u32;
             // SAFETY: `data` and `ov` stay alive until the overlapped write finishes.
-            let ok = unsafe { WriteFile(self.handle.0, data.as_ptr(), chunk, &mut written, &mut ov) };
+            let ok =
+                unsafe { WriteFile(self.handle.0, data.as_ptr(), chunk, &mut written, &mut ov) };
             if ok == 0 {
                 let err = unsafe { GetLastError() };
                 if err != ERROR_IO_PENDING {
@@ -269,7 +272,10 @@ impl PipeHandle {
                 }
             }
             if written == 0 {
-                return Err(io::Error::new(io::ErrorKind::WriteZero, "pipe write returned 0 bytes"));
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "pipe write returned 0 bytes",
+                ));
             }
             data = &data[written as usize..];
         }
@@ -294,7 +300,8 @@ impl PipeServer {
         if first {
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        let pipe_mode =
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
         // SAFETY: `wide_name` is NUL-terminated UTF-16 and `sa` stays valid for `CreateNamedPipeW`.
         let h = unsafe {
             CreateNamedPipeW(
