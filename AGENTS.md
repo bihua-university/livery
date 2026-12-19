@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in **Livery** (`github.com/bihua-university/livery`), a cross-platform desktop proxy client (supporting `mihomo` and `sing-box` cores) built with Go and [`github.com/egoist/mygo`](https://github.com/egoist/mygo).
+Guidance for coding agents working in **Livery** (`github.com/bihua-university/livery`), a cross-platform desktop proxy client (powered by the `mihomo` core) built with Go and [`github.com/egoist/mygo`](https://github.com/egoist/mygo).
 
 ## Build, Test & Verification Commands
 

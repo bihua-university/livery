@@ -11,7 +11,7 @@ Enabling TUN Mode on Windows requires Administrator privileges to create a Wintu
 - **Elevated GUI relaunch via UAC**: Minimal footprint, but requires UAC on every cold launch with TUN Mode enabled, breaks silent start at login, and subjects the elevated GUI to Windows UIPI drag-and-drop restrictions. Removed in favor of the Core Service while still honoring manually elevated launches.
 - **Single-binary `--service` mode in `livery.exe`**: Avoids a second build artifact, but keeps the larger desktop executable with UI dependencies as the background service binary.
 - **Standalone Go service binary**: Keeps a single toolchain and shared IPC types, but carries a larger binary size and idle resident memory footprint than a minimal Rust service.
-- **Admin-only directory isolation for proxy core binaries**: Eliminates local privilege escalation via same-user tampering of `mihomo.exe`/`sing-box.exe`, but requires elevation or service-mediated staging for core downloads and custom binary paths. We chose Named Pipe DACLs, strict fixed argument templates, and executable allowlist validation as a pragmatic balance.
+- **Admin-only directory isolation for proxy core binaries**: Eliminates local privilege escalation via same-user tampering of `mihomo.exe`, but requires elevation or service-mediated staging for core downloads and custom binary paths. We chose Named Pipe DACLs, strict fixed argument templates, and executable allowlist validation as a pragmatic balance.
 
 ## Consequences
 

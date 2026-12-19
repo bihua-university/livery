@@ -35,3 +35,11 @@ _Avoid_: Global Mixin, Extend JS, Global Override
 **Profile Script**:
 An optional, per-profile Livery-managed JavaScript script scoped to a single Mihomo profile when enabled.
 _Avoid_: Local Script, Chain Script
+
+**Download Source**:
+The single client-wide delivery channel (China mirror or GitHub direct) used when fetching the Mihomo core binary and GeoIP/GeoSite databases.
+_Avoid_: Geo source, Core mirror
+
+**Host-Local State**:
+Persisted preferences tied to a specific machine, OS registration, or local filesystem path—such as launch at login, Core Service readiness, and custom local paths—that are reconciled against the current host on startup.
+_Avoid_: Machine cache, Portable config
