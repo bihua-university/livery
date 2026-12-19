@@ -15,6 +15,7 @@ func TestRulesAndLogsStrictOnDemandLoading(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile.NewManager: %v", err)
 	}
+	isolateAppTestPorts(t, pm)
 	cm := core.NewManager(dir, dir, nil, nil)
 	a := New(pm, cm)
 	t.Cleanup(func() {
@@ -124,6 +125,7 @@ func TestStreamsPauseWhenHiddenAndResumeOnShow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile.NewManager: %v", err)
 	}
+	isolateAppTestPorts(t, pm)
 	cm := core.NewManager(dir, dir, nil, nil)
 	a := New(pm, cm)
 	t.Cleanup(func() {

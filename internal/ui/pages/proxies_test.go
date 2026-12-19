@@ -22,6 +22,7 @@ func TestProxyGroupAccordionAnimation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile.NewManager: %v", err)
 	}
+	isolateTestPorts(t, pm)
 	cm := core.NewManager(dir, dir, nil, nil)
 	a := app.New(pm, cm)
 	t.Cleanup(func() {
@@ -108,6 +109,7 @@ func TestProxyGroupHeaderFullHoverAndNoInitialBox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile.NewManager: %v", err)
 	}
+	isolateTestPorts(t, pm)
 	cm := core.NewManager(dir, dir, nil, nil)
 	a := app.New(pm, cm)
 	t.Cleanup(a.Shutdown)

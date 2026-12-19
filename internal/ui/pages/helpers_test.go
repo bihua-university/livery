@@ -1,17 +1,41 @@
 package pages
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
+	"github.com/bihua-university/livery/internal/model"
+	"github.com/bihua-university/livery/internal/profile"
 	"github.com/bihua-university/livery/internal/theme"
 )
+
+// isolateTestPorts points ClashAPIPort and MixedPort at an isolated loopback handler so UI tests
+// never send requests to a real proxy core running on the host's default 9090/7890 ports.
+func isolateTestPorts(tb testing.TB, pm *profile.Manager) {
+	tb.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	tb.Cleanup(srv.Close)
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	s := pm.Settings()
+	s.ClashAPIHost = "127.0.0.1"
+	s.ClashAPIPort = port
+	s.MixedPort = port
+	if err := pm.SaveSettings(s); err != nil {
+		tb.Fatalf("isolateTestPorts: %v", err)
+	}
+}
 
 // pageTester shows page for a in a Tester w by h DIPs, as the window shows it: attached to the
 // App, whose changes then wake it, in the app's themes.
 func pageTester(a *app.App, page func(*app.App, theme.Palette, theme.TypeScale), w, h float32) *ui.Tester {
+	if a.CoreInfo.Status == model.CoreRunning && a.PM.Settings().ClashAPIPort == model.DefaultClashAPIPort {
+		panic("UI test with CoreRunning must isolate ClashAPIPort from host default 9090 (call isolateTestPorts)")
+	}
 	return ui.NewTester(func() {
 		a.AttachUI(ui.Current())
 		ui.Current().SetThemes(theme.BuildUIThemes(14))

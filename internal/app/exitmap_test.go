@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sync"
@@ -16,6 +19,22 @@ import (
 	"github.com/bihua-university/livery/internal/profile"
 )
 
+// isolateAppTestPorts binds ClashAPIPort and MixedPort to ephemeral loopback handlers so unit
+// tests never reach a live proxy core running on the developer's host (e.g. 127.0.0.1:9090).
+func isolateAppTestPorts(tb testing.TB, pm *profile.Manager) {
+	tb.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	tb.Cleanup(srv.Close)
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	s := pm.Settings()
+	s.ClashAPIHost = "127.0.0.1"
+	s.ClashAPIPort = port
+	s.MixedPort = port
+	if err := pm.SaveSettings(s); err != nil {
+		tb.Fatalf("isolateAppTestPorts: %v", err)
+	}
+}
+
 func newExitMapApp(t *testing.T) *App {
 	t.Helper()
 	dir := t.TempDir()
@@ -23,6 +42,7 @@ func newExitMapApp(t *testing.T) *App {
 	if err != nil {
 		t.Fatalf("profile.NewManager: %v", err)
 	}
+	isolateAppTestPorts(t, pm)
 	a := New(pm, core.NewManager(dir, dir, nil, nil))
 	t.Cleanup(a.Shutdown)
 

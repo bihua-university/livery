@@ -25,6 +25,7 @@ func exitMapApp(t testing.TB) *app.App {
 	if err != nil {
 		t.Fatalf("profile.NewManager: %v", err)
 	}
+	isolateTestPorts(t, pm)
 	a := app.New(pm, core.NewManager(dir, dir, nil, nil))
 	t.Cleanup(a.Shutdown)
 

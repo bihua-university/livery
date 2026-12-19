@@ -21,6 +21,7 @@ func benchApp(b *testing.B) *app.App {
 	if err != nil {
 		b.Fatal(err)
 	}
+	isolateShellTestPorts(b, pm)
 	a := app.New(pm, core.NewManager(dir, dir, nil, nil))
 	b.Cleanup(a.Shutdown)
 	a.CoreInfo.Status, a.CoreInfo.Found = model.CoreRunning, true

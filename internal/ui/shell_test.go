@@ -1,6 +1,9 @@
 package appui
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -12,12 +15,27 @@ import (
 	"github.com/bihua-university/livery/internal/profile"
 )
 
+func isolateShellTestPorts(tb testing.TB, pm *profile.Manager) {
+	tb.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	tb.Cleanup(srv.Close)
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	s := pm.Settings()
+	s.ClashAPIHost = "127.0.0.1"
+	s.ClashAPIPort = port
+	s.MixedPort = port
+	if err := pm.SaveSettings(s); err != nil {
+		tb.Fatalf("isolateShellTestPorts: %v", err)
+	}
+}
+
 func TestSidebarOpensTheExitMap(t *testing.T) {
 	dir := t.TempDir()
 	pm, err := profile.NewManager(dir)
 	if err != nil {
 		t.Fatalf("profile.NewManager: %v", err)
 	}
+	isolateShellTestPorts(t, pm)
 	a := app.New(pm, core.NewManager(dir, dir, nil, nil))
 	t.Cleanup(a.Shutdown)
 	a.SetMainRunner(func(fn func()) {})
@@ -73,6 +91,7 @@ func TestEveryPageShowsAndFollowsTheApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile.NewManager: %v", err)
 	}
+	isolateShellTestPorts(t, pm)
 	a := app.New(pm, core.NewManager(dir, dir, nil, nil))
 	t.Cleanup(a.Shutdown)
 	a.CoreInfo.Status = model.CoreRunning
