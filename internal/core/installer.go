@@ -173,11 +173,54 @@ func DownloadLatestTo(ctx context.Context, targetDir, targetName string, opts Co
 		_ = os.Remove(tmpPath)
 		return "", ctx.Err()
 	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	RemoveReplacedBinaries(destPath)
+	if err := replaceBinary(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
 	return destPath, nil
+}
+
+// replacedBinaryMark separates a binary's path from what makes its name unique once an update
+// moved it aside.
+const replacedBinaryMark = ".livery-old-"
+
+// replaceBinary moves newPath to destPath. Windows refuses to overwrite the file of a running
+// program but lets it be renamed, so a binary that cannot be overwritten is moved aside, for
+// RemoveReplacedBinaries to delete once it stopped. When newPath cannot take its place, the old
+// binary is put back.
+func replaceBinary(newPath, destPath string) error {
+	err := os.Rename(newPath, destPath)
+	if err == nil {
+		return nil
+	}
+	aside := fmt.Sprintf("%s%s%d", destPath, replacedBinaryMark, time.Now().UnixNano())
+	if os.Rename(destPath, aside) != nil {
+		return err
+	}
+	if err := os.Rename(newPath, destPath); err != nil {
+		return errors.Join(err, os.Rename(aside, destPath))
+	}
+	return nil
+}
+
+// RemoveReplacedBinaries deletes the binaries that updates of the one at destPath moved aside.
+// One still running stays, for a later call.
+func RemoveReplacedBinaries(destPath string) {
+	dir, prefix := filepath.Dir(destPath), filepath.Base(destPath)+replacedBinaryMark
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// OriginalBinaryPath returns the path a running core was started from, given its present one:
+// an update may have moved its binary aside.
+func OriginalBinaryPath(path string) string {
+	original, _, _ := strings.Cut(path, replacedBinaryMark)
+	return original
 }
 
 type mihomoRelease struct {

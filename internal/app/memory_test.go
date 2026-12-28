@@ -33,6 +33,11 @@ func TestIsManagedCoreExecutablePath(t *testing.T) {
 	if !isManagedCoreExecutablePath(otherMihomo, binDir, otherMihomo) {
 		t.Fatalf("expected explicitly configured %q to be recognized as managed core", otherMihomo)
 	}
+	for _, exe := range []string{mihomoInBin, otherMihomo} {
+		if aside := exe + ".livery-old-1"; !isManagedCoreExecutablePath(aside, binDir, otherMihomo) {
+			t.Fatalf("expected %q, moved aside by an update, to be recognized as managed core", aside)
+		}
+	}
 	if isManagedCoreExecutablePath(unrelatedTest, binDir, "") {
 		t.Fatalf("expected non-core binary %q to be rejected", unrelatedTest)
 	}
