@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
@@ -25,6 +26,49 @@ type connectionView struct {
 	request *connectionQuery
 	shown   connectionQuery
 	rows    []model.Connection
+}
+
+const (
+	// minConnSample is the shortest stretch between snapshots worth a rate: opening the page asks
+	// for a snapshot at once, which may come right after a periodic one.
+	minConnSample = 250 * time.Millisecond
+	// maxConnSample is the longest stretch a rate may average over. Snapshots stop while a page
+	// that needs none shows, and what passed meanwhile says nothing about the current rate.
+	maxConnSample = 5 * time.Second
+)
+
+// connUsage is what a connection had carried by a snapshot, and its rates as of then.
+type connUsage struct {
+	up, down         int64
+	upRate, downRate int64
+	rateKnown        bool
+}
+
+// measureConnRates fills in the rates of conns, a snapshot taken at now, from what each
+// connection carried since the previous snapshot.
+func (a *App) measureConnRates(conns []model.Connection, now time.Time) {
+	elapsed := now.Sub(a.connUsageAt)
+	if a.connUsage != nil && elapsed < minConnSample {
+		for i := range conns {
+			u := a.connUsage[conns[i].ID]
+			conns[i].UploadRate, conns[i].DownloadRate, conns[i].RateKnown = u.upRate, u.downRate, u.rateKnown
+		}
+		return
+	}
+	fresh := elapsed <= maxConnSample
+	usage := make(map[string]connUsage, len(conns))
+	for i := range conns {
+		c := &conns[i]
+		u := connUsage{up: c.Upload, down: c.Download}
+		if before, ok := a.connUsage[c.ID]; ok && fresh {
+			u.upRate = int64(float64(max(c.Upload-before.up, 0)) / elapsed.Seconds())
+			u.downRate = int64(float64(max(c.Download-before.down, 0)) / elapsed.Seconds())
+			u.rateKnown = true
+		}
+		c.UploadRate, c.DownloadRate, c.RateKnown = u.upRate, u.downRate, u.rateKnown
+		usage[c.ID] = u
+	}
+	a.connUsage, a.connUsageAt = usage, now
 }
 
 // ReleaseConnectionView drops the sorted snapshot and invalidates an outstanding sort.
@@ -93,6 +137,10 @@ func filterSortConnections(rows []model.Connection, q connectionQuery) []model.C
 				return cmp.Or(strings.Compare(a.Rule, b.Rule), strings.Compare(a.RulePayload, b.RulePayload))
 			case "chains":
 				return slices.Compare(a.Chains, b.Chains)
+			case "down-rate":
+				return compareRates(a, b, a.DownloadRate, b.DownloadRate)
+			case "up-rate":
+				return compareRates(a, b, a.UploadRate, b.UploadRate)
 			case "down":
 				return cmp.Compare(a.Download, b.Download)
 			case "up":
@@ -104,6 +152,17 @@ func filterSortConnections(rows []model.Connection, q connectionQuery) []model.C
 		})
 	}
 	return rows
+}
+
+// compareRates orders two connections by a rate of theirs, those without one yet below any other.
+func compareRates(a, b model.Connection, rateA, rateB int64) int {
+	if a.RateKnown != b.RateKnown {
+		if a.RateKnown {
+			return 1
+		}
+		return -1
+	}
+	return cmp.Compare(rateA, rateB)
 }
 
 func connectionHost(c model.Connection) string {

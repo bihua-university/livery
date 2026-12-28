@@ -3,6 +3,7 @@ package pages
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,21 +82,29 @@ func Connections(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					components.EmptyState(p, ts, icons.Connections, msg, "", nil)
 				})
 			}, func() {
-				connectionsTable(a, p, ts, rows)
+				ui.DynamicOn(live(a, func() bool { return a.ConnFilterTab == 1 }), func(closed bool) {
+					connectionsTable(a, p, ts, rows, closed)
+				})
 			})
 		})
 	})
 }
 
-func connectionsTable(a *app.App, p theme.Palette, ts theme.TypeScale, rows *ui.Memo[[]model.Connection]) {
+// connectionsTable lists rows. Closed connections have no rates, so their table has no such columns.
+func connectionsTable(a *app.App, p theme.Palette, ts theme.TypeScale, rows *ui.Memo[[]model.Connection], closed bool) {
 	cols := []ui.TableColumn{
 		{ID: "host", Sortable: true, Title: a.Tr("目标地址", "Host"), MinWidth: 150},
-		{ID: "type", Sortable: true, Title: a.Tr("类型", "Type"), Width: 96},
-		{ID: "rule", Sortable: true, Title: a.Tr("规则", "Rule"), Width: 150},
-		{ID: "chains", Sortable: true, Title: a.Tr("节点链", "Chains"), Width: 170},
+		{ID: "type", Sortable: true, Title: a.Tr("类型", "Type"), Width: 80},
+		{ID: "rule", Sortable: true, Title: a.Tr("规则", "Rule"), Width: 110},
+		{ID: "chains", Sortable: true, Title: a.Tr("节点链", "Chains"), Width: 130},
+		{ID: "down-rate", Sortable: true, Title: a.Tr("下行速度", "Down/s"), Width: 98, Align: s.End},
+		{ID: "up-rate", Sortable: true, Title: a.Tr("上行速度", "Up/s"), Width: 98, Align: s.End},
 		{ID: "down", Sortable: true, Title: a.Tr("下行", "Down"), Width: 88, Align: s.End},
 		{ID: "up", Sortable: true, Title: a.Tr("上行", "Up"), Width: 88, Align: s.End},
-		{ID: "duration", Sortable: true, Title: a.Tr("时长", "Time"), Width: 90, Align: s.End},
+		{ID: "duration", Sortable: true, Title: a.Tr("时长", "Time"), Width: 74, Align: s.End},
+	}
+	if closed {
+		cols = slices.DeleteFunc(cols, func(c ui.TableColumn) bool { return c.ID == "down-rate" || c.ID == "up-rate" })
 	}
 
 	order := components.Synced(a, &a.ConnSort)
@@ -103,31 +112,35 @@ func connectionsTable(a *app.App, p theme.Palette, ts theme.TypeScale, rows *ui.
 
 	mono := s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.SingleLine(true))
 	ui.Table(rows, func(conn model.Connection) string { return conn.ID }, cols, func(conn model.Connection, col int) {
-		switch col {
-		case 0:
+		switch cols[col].ID {
+		case "host":
 			ui.Row().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
 				connectionRuleButton(a, p, conn)
 				ui.Text(app.ConnectionAddress(conn)).Style(s.Grow(1), s.MinWidth(0), s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.TextColor(p.Foreground), s.SingleLine(true))
 			})
-		case 1:
+		case "type":
 			typ := strings.ToUpper(conn.Metadata.Network)
 			if conn.Metadata.Type != "" {
 				typ = typ + "/" + conn.Metadata.Type
 			}
 			ui.Text(typ).Style(mono, s.TextColor(p.ForegroundSubtle))
-		case 2:
+		case "rule":
 			rule := conn.Rule
 			if conn.RulePayload != "" {
 				rule = rule + "(" + conn.RulePayload + ")"
 			}
 			ui.Text(rule).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
-		case 3:
+		case "chains":
 			ui.Text(strings.Join(conn.Chains, " → ")).Style(s.FontSize(ts.XS), s.TextColor(p.IconBlue), s.SingleLine(true))
-		case 4:
+		case "down-rate":
+			ui.Text(connectionRate(conn, conn.DownloadRate)).Style(mono, s.TextColor(p.Foreground))
+		case "up-rate":
+			ui.Text(connectionRate(conn, conn.UploadRate)).Style(mono, s.TextColor(p.ForegroundSubtle))
+		case "down":
 			ui.Text(components.FormatBytes(conn.Download)).Style(mono, s.TextColor(p.Foreground))
-		case 5:
+		case "up":
 			ui.Text(components.FormatBytes(conn.Upload)).Style(mono, s.TextColor(p.ForegroundSubtle))
-		case 6:
+		case "duration":
 			// The time goes on between the snapshots that remake the row.
 			start := conn.Start
 			ui.Text(live(a, func() string { return time.Since(start).Truncate(time.Second).String() })).
@@ -143,6 +156,14 @@ func connectionsTable(a *app.App, p theme.Palette, ts theme.TypeScale, rows *ui.
 		}).
 		Style(s.Width(s.Fill), s.Height(s.Fill)).
 		Key("conn-table")
+}
+
+// connectionRate shows rate, one of conn's, or a dash until two snapshots have told it.
+func connectionRate(conn model.Connection, rate int64) string {
+	if !conn.RateKnown {
+		return "-"
+	}
+	return components.FormatRate(rate)
 }
 
 func connectionRuleButton(a *app.App, p theme.Palette, conn model.Connection) {
