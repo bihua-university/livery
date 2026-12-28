@@ -2539,7 +2539,19 @@ func (a *App) startInstallCore(forceRestart bool) {
 			_ = a.PM.SaveSettings(a.SettingsData)
 			a.CoreInfo = a.CM.RefreshBinaryInfo(activePath)
 			a.InstallStatus = a.Tr("核心安装成功: ", "Installed: ") + binPath
-			a.Notify(a.Tr("Mihomo 核心安装成功", "Mihomo core installed"))
+			switch {
+			case a.CoreInfo.Status != model.CoreRunning:
+				a.Notify(a.Tr("Mihomo 核心安装成功", "Mihomo core installed"))
+			case a.CoreInfo.External:
+				a.Notify(a.Tr("Mihomo 核心安装成功；当前连接的是外部核心，重启该核心后才会使用新版本", "Mihomo core installed; the attached external core keeps its version until it is restarted"))
+			default:
+				// The running process is still the old binary.
+				a.Notify(a.Tr("Mihomo 核心安装成功，正在重启以使用新版本", "Mihomo core installed; restarting to use it"))
+				go func() {
+					a.RestartCore()
+					core.RemoveReplacedBinaries(binPath)
+				}()
+			}
 		})
 	}()
 }

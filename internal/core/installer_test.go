@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -172,6 +173,64 @@ func TestDownloadLatestToMirrorFallbackAndCancellation(t *testing.T) {
 	if directHits.Load() != 0 {
 		t.Fatalf("canceled mirror download must not fall back to direct, got direct=%d", directHits.Load())
 	}
+}
+
+func TestReplaceBinary(t *testing.T) {
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func(dir string) (names []string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	t.Run("moves aside what cannot be overwritten", func(t *testing.T) {
+		dir := t.TempDir()
+		dest, next := filepath.Join(dir, "mihomo.exe"), filepath.Join(dir, "mihomo.exe.tmp")
+		// A directory stands in for a running program: no system renames a file over one.
+		if err := os.Mkdir(dest, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(next, "new")
+		if err := replaceBinary(next, dest); err != nil {
+			t.Fatalf("replaceBinary: %v", err)
+		}
+		if got, err := os.ReadFile(dest); err != nil || string(got) != "new" {
+			t.Fatalf("destination holds %q, %v", got, err)
+		}
+		got := names(dir)
+		if len(got) != 2 || OriginalBinaryPath(got[1]) != "mihomo.exe" || got[1] == "mihomo.exe" {
+			t.Fatalf("files = %v, want the new binary and the old one aside", got)
+		}
+
+		// Only what an update moved aside goes, not a backup of the user's.
+		write(dest+".old", "backup")
+		RemoveReplacedBinaries(dest)
+		if got := names(dir); !slices.Equal(got, []string{"mihomo.exe", "mihomo.exe.old"}) {
+			t.Fatalf("files after the cleanup = %v", got)
+		}
+	})
+
+	t.Run("puts the old binary back on failure", func(t *testing.T) {
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "mihomo.exe")
+		write(dest, "old")
+		if err := replaceBinary(filepath.Join(dir, "missing.tmp"), dest); err == nil {
+			t.Fatal("expected an error without a new binary")
+		}
+		if got, err := os.ReadFile(dest); err != nil || string(got) != "old" {
+			t.Fatalf("destination holds %q, %v, want the old binary", got, err)
+		}
+	})
 }
 
 func TestDownloadGeoCancellationSkipsFallback(t *testing.T) {

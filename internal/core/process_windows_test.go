@@ -5,11 +5,68 @@ package core
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 	"unsafe"
 )
+
+func TestReplaceBinaryOfRunningProgram(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	image, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	dest, next := filepath.Join(dir, "mihomo.exe"), filepath.Join(dir, "mihomo.exe.tmp")
+	if err := os.WriteFile(dest, image, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(dest, "-d")
+	cmd.Env = append(os.Environ(), "LIVERY_TEST_HELPER=1", "LIVERY_TEST_MODE_FILE=")
+	configureCommand(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper core: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+
+	if err := os.Rename(next, dest); err == nil {
+		t.Fatal("expected Windows to refuse overwriting a running program")
+	}
+	if err := replaceBinary(next, dest); err != nil {
+		t.Fatalf("replaceBinary: %v", err)
+	}
+	if got, err := os.ReadFile(dest); err != nil || string(got) != "new" {
+		t.Fatalf("destination holds %d bytes, %v, want the new binary", len(got), err)
+	}
+
+	aside := func() int {
+		found, _ := filepath.Glob(filepath.Join(dir, "*"+replacedBinaryMark+"*"))
+		return len(found)
+	}
+	RemoveReplacedBinaries(dest)
+	if aside() != 1 {
+		t.Fatal("the running binary should stay until it stops")
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	for deadline := time.Now().Add(3 * time.Second); aside() > 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the old binary should go once it stopped")
+		}
+		RemoveReplacedBinaries(dest)
+	}
+}
 
 func TestWindowsProcessGuardKillsChildOnJobClose(t *testing.T) {
 	if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
