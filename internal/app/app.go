@@ -108,6 +108,8 @@ type App struct {
 	ShowConnModal  bool
 	seenConnByID   map[string]model.Connection
 	connActiveSet  map[string]struct{}
+	connUsage      map[string]connUsage // what each connection had carried by connUsageAt
+	connUsageAt    time.Time
 
 	// Rules state (lazily loaded asynchronously only while Page == PageRules; released on navigate away or hide)
 	Rules            []model.RuleEntry
@@ -506,6 +508,7 @@ func (a *App) OnCoreState(info model.CoreInfo) {
 				a.ClosedConns = nil
 				a.seenConnByID = nil
 				a.connActiveSet = nil
+				a.connUsage = nil
 				a.ShowConnModal = false
 				a.FreeOSMemoryAsync()
 			}
@@ -665,6 +668,7 @@ func (a *App) OnWindowClosed() {
 	a.ClosedConns = nil
 	a.seenConnByID = nil
 	a.connActiveSet = nil
+	a.connUsage = nil
 	a.ShowConnModal = false
 	a.ChartPtsDown = nil
 	a.ChartPtsUp = nil
@@ -685,6 +689,7 @@ func (a *App) ReleaseHiddenData() {
 	a.ClosedConns = nil
 	a.seenConnByID = nil
 	a.connActiveSet = nil
+	a.connUsage = nil
 	a.ShowConnModal = false
 	a.FreeOSMemoryAndTrimAsync()
 }
@@ -1246,6 +1251,7 @@ func (a *App) startStreams() {
 			page := a.currentPage()
 			if page == PageConnections || page == PageOverview || page == PageMap {
 				if snap, err := client.GetConnections(ctx); err == nil {
+					takenAt := time.Now()
 					// The Map page shows no memory: only the pages that do sample it.
 					withMemory := page != PageMap
 					var appMem, coreMem int64
@@ -1271,6 +1277,8 @@ func (a *App) startStreams() {
 							a.AppMemoryBytes = appMem
 						}
 						a.observeExitTrafficIfShown(snap.Connections, time.Now())
+						// Measured while paused too, so resuming shows current rates at once.
+						a.measureConnRates(snap.Connections, takenAt)
 						if !a.ConnPaused {
 							a.reconcileConnections(snap.Connections)
 						}
@@ -1458,6 +1466,7 @@ func (a *App) reconcileConnections(active []model.Connection) {
 }
 
 func (a *App) prependClosedConn(prev model.Connection) {
+	prev.UploadRate, prev.DownloadRate, prev.RateKnown = 0, 0, false
 	if len(a.ClosedConns) < maxClosedConns {
 		a.ClosedConns = append(a.ClosedConns, model.Connection{})
 	}

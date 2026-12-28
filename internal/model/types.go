@@ -509,6 +509,12 @@ type Connection struct {
 	Chains      []string           `json:"chains"`
 	Rule        string             `json:"rule"`
 	RulePayload string             `json:"rulePayload"`
+
+	// The core reports only totals. The App works these rates (bytes/sec) out between two
+	// snapshots; RateKnown is false until a connection has been in both, and once it closed.
+	UploadRate   int64 `json:"-"`
+	DownloadRate int64 `json:"-"`
+	RateKnown    bool  `json:"-"`
 }
 
 // ConnectionsSnapshot is returned by Clash API /connections.
