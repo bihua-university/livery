@@ -1,14 +1,78 @@
 package pages
 
 import (
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
 )
+
+// TestConnectionsStayAtTheTopAsRatesReorderThem checks that a table sorted by speed keeps showing
+// the fastest connections, rather than following the one that used to be first down the list.
+func TestConnectionsStayAtTheTopAsRatesReorderThem(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	isolateTestPorts(t, pm)
+	a := app.New(pm, core.NewManager(dir, dir, nil, nil))
+	t.Cleanup(a.Shutdown)
+	a.CoreInfo.Status = model.CoreRunning
+	const n = 60
+	// snapshot has n connections, the first of them the fastest, or the slowest when reversed.
+	snapshot := func(reversed bool) []model.Connection {
+		conns := make([]model.Connection, n)
+		for i := range conns {
+			rate := n - i
+			if reversed {
+				rate = i + 1
+			}
+			conns[i] = model.Connection{
+				ID: fmt.Sprint(i), Metadata: model.ConnectionMetadata{Host: fmt.Sprintf("host-%d.example", i), DestinationPort: "443"},
+				Start: time.Now(), RateKnown: true, DownloadRate: int64(rate) << 10,
+			}
+		}
+		return conns
+	}
+	a.ConnSort = ui.SortOrder{Column: "down-rate", Descending: true}
+	a.Conns = snapshot(false)
+
+	tester := pageTester(a, Connections, 960, 400)
+	// Rows are sorted off the main thread.
+	waitFirst := func(host string) {
+		t.Helper()
+		for range 200 {
+			tester.Frame()
+			if rows := a.ConnectionRows(); len(rows) == n && app.ConnectionAddress(rows[0]) == host {
+				tester.Frame()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("%s was never sorted first", host)
+	}
+	waitFirst("host-0.example:443")
+	if !tester.HasExactText("host-0.example:443") {
+		t.Fatalf("the fastest connection should show at the top: %v", tester.Texts())
+	}
+
+	// A new snapshot, as reconcileConnections takes it in, turns the order around.
+	a.UpdateUI(func() {
+		a.ReleaseConnectionView()
+		a.Conns = snapshot(true)
+	})
+	waitFirst("host-59.example:443")
+	if !tester.HasExactText("host-59.example:443") || tester.HasExactText("host-0.example:443") {
+		t.Errorf("the table should stay at the top, on what is the fastest now: %v", tester.Texts())
+	}
+}
 
 func TestConnectionsShowRatesOfActiveOnesOnly(t *testing.T) {
 	dir := t.TempDir()

@@ -149,6 +149,9 @@ func connectionsTable(a *app.App, p theme.Palette, ts theme.TypeScale, rows *ui.
 	}).Sort(order).
 		Select(selected).
 		RowHeight(32).
+		// Every snapshot may reorder the rows: stay where the user scrolled to, instead of
+		// following the connection that was at the top.
+		KeepOffset(true).
 		OnActivate(func(conn model.Connection) {
 			a.SelectedConnID = conn.ID
 			a.ShowConnModal = true
