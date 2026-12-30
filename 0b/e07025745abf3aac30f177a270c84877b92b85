@@ -1,0 +1,21 @@
+AGENTS.md
+  s_2922540c630466::t_1dc81a99aca90b 56
+.github/workflows/release.yml
+  s_2922540c630466::t_1dc81a99aca90b 78,144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "0be07025745abf3aac30f177a270c84877b92b85",
+  "prompts": {},
+  "sessions": {
+    "s_2922540c630466": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5ae-7685-7ee1-9c31-26831b6b5d58",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Qri <qri@qri.moe>"
+    }
+  }
+}
