@@ -529,6 +529,7 @@ type mockMihomo struct {
 	cacheFlushes         []string
 	groupSelected        map[string]string
 	selectedAtDisconnect []string
+	tun                  map[string]any // the TUN state /configs reports, when set
 }
 
 func startMockMihomo(t *testing.T) *mockMihomo {
@@ -582,6 +583,9 @@ func startMockMihomo(t *testing.T) *mockMihomo {
 		config := map[string]any{"mode": m.mode, "allow-lan": m.allowLAN}
 		if m.mixedPort != 0 {
 			config["mixed-port"] = m.mixedPort
+		}
+		if m.tun != nil {
+			config["tun"] = m.tun
 		}
 		m.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -719,6 +723,13 @@ func startMockMihomo(t *testing.T) *mockMihomo {
 			flusher.Flush()
 		}
 		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /dns/query", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Status": 0,
+			"Answer": []map[string]any{{"name": r.URL.Query().Get("name") + ".", "type": 1, "TTL": 1, "data": "198.18.0.7"}},
+		})
 	})
 	mux.HandleFunc("/rules", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -26,7 +26,7 @@ Guidance for coding agents working in **Livery** (`github.com/bihua-university/l
   ```
   Omit `-skip-installer` to also generate platform installers/archives.
 
-Note: `automation_e2e.go` (`//go:build e2e`) enables `github.com/egoist/mygo/plugins/automation` exclusively for `-tags e2e` test builds and is excluded from normal/release builds. E2E launches accept `LIVERY_DATA_DIR` and `MYGO_AUTOMATION` for isolated UI testing.
+Note: `automation_e2e.go` (`//go:build e2e`) enables `github.com/egoist/mygo/plugins/automation` exclusively for `-tags e2e` test builds and is excluded from normal/release builds. E2E launches accept `LIVERY_DATA_DIR` and `MYGO_AUTOMATION` for isolated UI testing. The network diagnosis scenario (`diagnose_test.go`) also passes `LIVERY_E2E_DIAG_PROBES`, `LIVERY_E2E_DIAG_DNS_HOSTS`, `LIVERY_E2E_SYSPROXY_FILE` and `LIVERY_E2E_DIAG_REPORT_DIR` (read only by `internal/app/automation_e2e.go`) so its checks stay on loopback, never read the host's system proxy, and save reports without a native dialog; set `LIVERY_E2E_SCREENSHOT_DIR` to keep its window captures.
 
 On Windows, E2E launches automatically run inside an isolated hidden Win32 desktop (`e2e_desktop_windows.go`) so test windows never appear on or steal focus from the primary screen.
 
@@ -45,6 +45,7 @@ env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS GDK_BACKEND=x11 XDG_SESSION_T
 - `internal/core/`: Core subprocess supervisor (`manager.go`, `process_windows.go`, `process_other.go`), core binary downloader (`installer.go`), and GeoIP/GeoSite/ruleset downloader (`geodata.go`).
 - `internal/profile/`: Persistent settings & profile storage (`manager.go`), runtime config compiler (`compiler.go`), and subscription/share-link converter (`converter.go`).
 - `internal/clashapi/`: REST and streaming client for the local Clash/Mihomo controller API.
+- `internal/netdiag/`: One-click network diagnosis (local network, core, controller, mixed port, system proxy vs. expectation, DNS, TUN, subscription reachability). Read-only checks with timeouts, each Pass/Fail/Skip/Unknown with advice; every text passes `Redactor` (subscription URL, tokens, secrets, account name), and exported reports also mask IP addresses unless asked. Driven by `internal/app/netdiag.go`. Distinct from `internal/diagnostics/`, the egress quality check of the selected node.
 - `internal/sysproxy/`: Cross-platform OS proxy and bypass configuration (`sysproxy.go`, `sysproxy_windows.go`, `sysproxy_darwin.go`, `sysproxy_linux.go`, `sysproxy_other.go`).
 - `internal/applog/`: Disk-backed log ring/store (`store.go`) to keep memory footprint low.
 - `internal/model/`: Shared domain structs, enums, and default settings (`types.go`).
@@ -52,7 +53,7 @@ env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS GDK_BACKEND=x11 XDG_SESSION_T
 - `internal/ui/`: MyGo 1.0 UI layer (retained, signal-based):
   - `shell.go`: Main window frame, sidebar navigation, titlebar, page routing, and the watches that load/release App data for what the window shows.
   - `components/`: Reusable UI primitives (`card.go`, `buttons.go`, `badges.go`, `inputs.go`, `sliding.go`, `settings.go`, `format.go`) and the App-state helpers in `bind.go`.
-  - `pages/`: Feature views (`overview.go`, `proxies.go`, `exitmap.go`, `profiles.go`, `connections.go`, `rules.go`, `logs.go`, `settings.go`, `modals.go`).
+  - `pages/`: Feature views (`overview.go`, `proxies.go`, `exitmap.go`, `profiles.go`, `connections.go`, `rules.go`, `logs.go`, `diagnose.go`, `settings.go`, `modals.go`).
 - `.github/workflows/release.yml`: Tag-triggered (`v*`) release workflow building Windows and Linux artifacts for `amd64` and `arm64`, plus a universal macOS DMG for Apple silicon and Intel Macs. The tag must match `mygo.json`'s `version`.
 
 ## MyGo UI & Concurrency Conventions

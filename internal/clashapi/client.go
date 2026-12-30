@@ -111,7 +111,7 @@ func decodeJSON(resp *http.Response, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("clash api HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return &StatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
 	}
 	if out == nil {
 		return nil
