@@ -53,7 +53,7 @@ env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS GDK_BACKEND=x11 XDG_SESSION_T
   - `shell.go`: Main window frame, sidebar navigation, titlebar, page routing, and the watches that load/release App data for what the window shows.
   - `components/`: Reusable UI primitives (`card.go`, `buttons.go`, `badges.go`, `inputs.go`, `sliding.go`, `settings.go`, `format.go`) and the App-state helpers in `bind.go`.
   - `pages/`: Feature views (`overview.go`, `proxies.go`, `exitmap.go`, `profiles.go`, `connections.go`, `rules.go`, `logs.go`, `settings.go`, `modals.go`).
-- `.github/workflows/release.yml`: Tag-triggered (`v*`) release workflow building Windows (`amd64`/`arm64`) and Linux (`amd64`/`arm64`) artifacts matching `mygo.json`'s `version`.
+- `.github/workflows/release.yml`: Tag-triggered (`v*`) release workflow building Windows and Linux artifacts for `amd64` and `arm64`, plus a universal macOS DMG for Apple silicon and Intel Macs. The tag must match `mygo.json`'s `version`.
 
 ## MyGo UI & Concurrency Conventions
 
