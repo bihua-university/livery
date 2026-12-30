@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -191,8 +192,8 @@ func TestCheckSystemProxyMatchesExpectation(t *testing.T) {
 		status  Status
 		phrase  string
 	}{
-		{"off and clear", false, true, sysproxy.Status{}, nil, Skip, "未开启系统代理"},
-		{"off and unreadable", false, true, sysproxy.Status{}, errors.New("no gsettings"), Skip, "未开启系统代理"},
+		{"off and clear", false, true, sysproxy.Status{}, nil, Skip, "系统代理未开启"},
+		{"off and unreadable", false, true, sysproxy.Status{}, errors.New("no gsettings"), Skip, "系统代理未开启"},
 		{"off, other program", false, true, sysproxy.Status{Enabled: true, Server: "10.0.0.2:3128"}, nil, Skip, "其他程序"},
 		{"off, PAC", false, true, sysproxy.Status{AutoConfigURL: "http://wpad/proxy.pac"}, nil, Skip, "PAC"},
 		{"off, leftover, core stopped", false, false, here, nil, Fail, "残留"},
@@ -216,6 +217,21 @@ func TestCheckSystemProxyMatchesExpectation(t *testing.T) {
 		r := checkSystemProxy(context.Background(), in, env, nil)
 		if r.Status != tc.status || !strings.Contains(r.Summary.ZH, tc.phrase) {
 			t.Errorf("%s: %v %q, want %v containing %q", tc.name, r.Status, r.Summary.ZH, tc.status, tc.phrase)
+		}
+	}
+}
+
+func TestUnreadableSystemProxyNamesLinuxToolsOnlyOnLinux(t *testing.T) {
+	env := testEnv()
+	env.SystemProxy = func() (sysproxy.Status, error) { return sysproxy.Status{}, errors.New("no gsettings") }
+	for goos, want := range map[string]bool{"linux": true, "windows": false, "darwin": false} {
+		in := runningInput(7890)
+		in.GOOS = goos
+		in.SystemProxy = true
+		r := checkSystemProxy(context.Background(), in, env, nil)
+		named := slices.ContainsFunc(r.Advice, func(t Text) bool { return strings.Contains(t.ZH, "gsettings") })
+		if r.Status != Unknown || named != want {
+			t.Errorf("%s: %v, advice naming gsettings %v, want %v", goos, r.Status, named, want)
 		}
 	}
 }
@@ -503,7 +519,7 @@ func TestReport(t *testing.T) {
 	}
 	meta := ReportMeta{GeneratedAt: time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC), AppVersion: "0.2.1", Platform: "linux/amd64"}
 	zh := Report(results, meta, false)
-	for _, want := range []string{"Livery 网络诊断报告", "正常 1 · 异常 1 · 跳过 1 · 无法判断 1", "需要关注:", "[异常] 系统代理: 系统代理被改为其他地址", "- 关闭其他代理软件", "x.x.x.x", "已隐藏订阅地址"} {
+	for _, want := range []string{"Livery 网络诊断报告", "正常 1 · 异常 1 · 跳过 1 · 无法判断 1", "需要处理:", "[异常] 系统代理: 系统代理被改为其他地址", "- 关闭其他代理软件", "x.x.x.x", "已隐藏订阅地址"} {
 		if !strings.Contains(zh, want) {
 			t.Errorf("report lacks %q:\n%s", want, zh)
 		}

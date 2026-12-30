@@ -104,7 +104,7 @@ func Report(results []Result, meta ReportMeta, en bool) string {
 	if len(notable) == 0 {
 		line("%s", tr("未发现异常。", "No problems found."))
 	} else {
-		line("%s", tr("需要关注:", "Needs attention:"))
+		line("%s", tr("需要处理:", "Needs attention:"))
 		for _, r := range notable {
 			line("  - [%s] %s: %s", StatusLabel(r.Status).In(en), Title(r.ID).In(en), r.Summary.In(en))
 		}

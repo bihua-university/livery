@@ -210,7 +210,7 @@ func TestE2ENetworkDiagnosis(t *testing.T) {
 	h.waitUntil(5*time.Second, "diagnose page before any run", func(nodes []autoNode) bool {
 		export, ok := findByKey(nodes, "diag-export")
 		return ok && slices.Contains(export.States, "disabled") &&
-			hasNodeText(nodes, "网络故障诊断") && hasNodeText(nodes, "开始检测") &&
+			hasNodeText(nodes, "检查客户端和本机网络") && hasNodeText(nodes, "开始检测") &&
 			hasNodeText(nodes, "不会修改配置或系统网络设置")
 	})
 	h.capture("diagnose-0-idle.png")
@@ -220,7 +220,8 @@ func TestE2ENetworkDiagnosis(t *testing.T) {
 	nodes = h.waitUntil(5*time.Second, "diagnosis in progress", func(nodes []autoNode) bool {
 		run, ok := findByKey(nodes, "diag-run")
 		return ok && slices.Contains(run.States, "disabled") &&
-			strings.Contains(nodeTextWithin(nodes, "diag-progress-text"), "正在检测") &&
+			strings.Contains(nodeTextWithin(nodes, "diag-verdict"), "正在检测") &&
+			strings.Contains(nodeTextWithin(nodes, "diag-progress-text"), "已完成") &&
 			diagStatus(nodes, "subscription") == "检测中"
 	})
 	h.capture("diagnose-1-running.png")
@@ -229,7 +230,7 @@ func TestE2ENetworkDiagnosis(t *testing.T) {
 	// subscription fail, each with its cause and advice.
 	nodes = h.waitUntil(15*time.Second, "diagnosis results", func(nodes []autoNode) bool {
 		return strings.Contains(nodeTextWithin(nodes, "diag-progress-text"), "检测完成") &&
-			diagCount(nodes, "fail") == "3"
+			nodeTextWithin(nodes, "diag-verdict") == "发现 3 项异常" && diagCount(nodes, "fail") == "3"
 	})
 	want := map[string]string{
 		"network": "正常", "core": "正常", "controller": "正常", "mixed-port": "正常",
@@ -244,13 +245,20 @@ func TestE2ENetworkDiagnosis(t *testing.T) {
 		t.Fatalf("pass count %q, want 5", got)
 	}
 	for _, text := range []string{
-		"订阅服务器拒绝访问 (HTTP 403)", "订阅可能已过期",
+		"订阅服务器拒绝访问 (HTTP 403)", "确认订阅没有过期",
 		"已开启 TUN 模式，但核心没有启用 TUN", "需要以 root 运行",
-		"系统代理仍指向 Livery", "打开再关闭“系统代理”",
+		"系统设置仍指向 Livery", "把“系统代理”打开再关闭",
 	} {
 		if !hasNodeText(nodes, text) {
 			t.Fatalf("problems panel lacks %q: %v", text, collectTexts(nodes))
 		}
+	}
+	// A problem's evidence shows once, with its advice, not again in the list of checks.
+	if cause := nodeTextWithin(nodes, "diag-cause-system-proxy"); !strings.Contains(cause, "127.0.0.1:") {
+		t.Fatalf("system proxy cause should name the address it points at: %q", cause)
+	}
+	if _, ok := findByKey(nodes, "diag-detail-system-proxy"); ok {
+		t.Fatal("the list of checks should not repeat a problem's detail")
 	}
 	if dns := nodeTextWithin(nodes, "diag-detail-dns"); !strings.Contains(dns, "系统 DNS") || !strings.Contains(dns, "核心 DNS: localhost → 198.18.0.7") {
 		t.Fatalf("DNS detail should show both the system's and the core's answers: %q", dns)
@@ -263,11 +271,11 @@ func TestE2ENetworkDiagnosis(t *testing.T) {
 	if shotDir != "" {
 		h.mustCall("input", map[string]any{"window": h.winID, "events": []map[string]any{
 			{"type": "pointerMove", "x": 900, "y": 500},
-			{"type": "wheel", "x": 900, "y": 500, "dy": 20},
+			{"type": "wheel", "x": 900, "y": 500, "dy": 700},
 		}})
-		h.capture("diagnose-3-problems-scrolled.png")
+		h.capture("diagnose-3-all-checks.png")
 		h.mustCall("input", map[string]any{"window": h.winID, "events": []map[string]any{
-			{"type": "wheel", "x": 900, "y": 500, "dy": -99},
+			{"type": "wheel", "x": 900, "y": 500, "dy": -2000},
 		}})
 	}
 
@@ -281,7 +289,7 @@ func TestE2ENetworkDiagnosis(t *testing.T) {
 	h.pressKey("diag-run")
 	nodes = h.waitUntil(15*time.Second, "clean second run", func(nodes []autoNode) bool {
 		_, clear := findByKey(nodes, "diag-all-clear")
-		return clear && strings.Contains(nodeTextWithin(nodes, "diag-progress-text"), "未发现异常") &&
+		return clear && nodeTextWithin(nodes, "diag-verdict") == "未发现异常" &&
 			diagCount(nodes, "fail") == "0"
 	})
 	for id, status := range map[string]string{"subscription": "正常", "tun": "正常", "system-proxy": "跳过"} {
@@ -289,6 +297,7 @@ func TestE2ENetworkDiagnosis(t *testing.T) {
 			t.Fatalf("after the fix, check %s: status %q, want %q", id, got, status)
 		}
 	}
+	h.capture("diagnose-4-clean.png")
 	if !strings.Contains(nodeTextWithin(nodes, "diag-summary-system-proxy"), "其他程序") {
 		t.Fatalf("system proxy summary: %q", nodeTextWithin(nodes, "diag-summary-system-proxy"))
 	}
@@ -347,7 +356,7 @@ func TestE2ENetworkDiagnosis(t *testing.T) {
 	h.pressLabel("English")
 	h.pressKey("nav-diagnose")
 	h.waitUntil(5*time.Second, "English diagnosis page", func(nodes []autoNode) bool {
-		return hasNodeText(nodes, "Network diagnosis") && hasNodeText(nodes, "Problems & suggestions") &&
-			diagStatus(nodes, "subscription") == "Problem"
+		return nodeTextWithin(nodes, "diag-verdict") == "1 problem found" && hasNodeText(nodes, "Needs attention") &&
+			hasNodeText(nodes, "What to try") && diagStatus(nodes, "subscription") == "Problem"
 	})
 }

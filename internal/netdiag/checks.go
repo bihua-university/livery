@@ -46,7 +46,6 @@ func unknown(summary Text, detail Text, advice ...Text) Result {
 	return Result{Status: Unknown, Summary: summary, Detail: detail, Advice: advice}
 }
 
-// joinText joins the parts that are set with "；" in Chinese and "; " in English.
 func joinText(parts ...Text) Text {
 	var zh, en []string
 	for _, p := range parts {
@@ -189,7 +188,7 @@ func checkNetwork(ctx context.Context, in Input, env Env, _ Controller) Result {
 		}
 	}
 
-	tunAdvice := T("已开启 TUN 模式时，直连也会经过核心，请同时查看 TUN 与 Mihomo 两项。", "With TUN Mode on, direct connections pass through the core too: see the TUN and Mihomo checks as well.")
+	tunAdvice := T("开启 TUN 模式时直连也经过核心，请一并查看“TUN 网卡”和“Mihomo 运行状态”。", "With TUN Mode on, direct traffic also goes through the core: see the TUN interface and Mihomo core checks too.")
 	var detail Text
 	if firstErr != nil {
 		reason, raw := errReason(firstErr)
@@ -211,9 +210,9 @@ func checkNetwork(ctx context.Context, in Input, env Env, _ Controller) Result {
 	}
 	detail = joinText(T("网卡: "+describeInterfaces(usable), "Interfaces: "+describeInterfaces(usable)), detail)
 	advice := []Text{
-		T("已连接局域网但无法访问公网：检查路由器或光猫，校园网、公司网可能需要先登录认证。", "The LAN is up but the internet is not: check the router or modem; campus or office networks may need you to sign in first."),
+		T("检查路由器或光猫；校园网、公司网可能要先登录认证。", "Check the router or modem; campus and office networks may need you to sign in first."),
 		T("检查防火墙或安全软件是否拦截了出站连接。", "Check whether a firewall or security software blocks outgoing connections."),
-		T("如果所在网络只允许经代理上网，此项可以忽略。", "If this network only allows traffic through a proxy, you can ignore this."),
+		T("所在网络只允许经代理上网时，可以忽略这一项。", "If this network only allows traffic through a proxy, ignore this check."),
 	}
 	if in.TUN {
 		advice = append(advice, tunAdvice)
@@ -245,28 +244,28 @@ func checkCore(_ context.Context, in Input, _ Env, _ Controller) Result {
 		return pass(summary, Same(strings.Join(parts, " · ")))
 	case model.CoreStarting:
 		return unknown(T("核心正在启动", "The core is starting"), Text{},
-			T("等待几秒后重新检测。", "Wait a few seconds and run the check again."))
+			T("等几秒再重新检测。", "Wait a few seconds and run the check again."))
 	case model.CoreError:
 		return fail(T("核心启动或运行出错", "The core failed to start or crashed"), Same(c.LastError),
 			T("在“日志”页查看核心输出的错误。", "See the core's errors on the Logs page."),
-			T("端口被占用时在设置中更换 Mixed 端口或控制接口端口。", "If a port is taken, change the mixed or controller port in Settings."),
-			T("配置文件有误时更新订阅或改用其他配置。", "If the profile is broken, update the subscription or switch profiles."))
+			T("端口被占用时，在设置中更换 Mixed 端口或 Clash API 端口。", "If a port is taken, change the mixed or Clash API port in Settings."),
+			T("配置文件有误时，更新订阅或换用其他配置。", "If the profile is broken, update the subscription or switch profiles."))
 	}
 	if !c.Found {
 		return fail(T("未找到 Mihomo 核心", "Mihomo core not found"), Text{},
 			T("在概览页下载核心，或在设置中指定核心路径。", "Download the core on the Overview, or set its path in Settings."))
 	}
 	return skip(T("核心未运行", "The core is not running"),
-		T("Livery 当前没有启动代理核心；需要代理时点击右上角“启动”。", "Livery has not started the proxy core; press Start at the top right when you need the proxy."))
+		T("需要代理时点右上角的“启动”。", "Press Start at the top right when you need the proxy."))
 }
 
 // coreNotRunning is the result of checks that need the core while it does not run.
-func coreNotRunning(in Input, what Text) Result {
+func coreNotRunning(in Input) Result {
 	if in.Core.Status == model.CoreStarting {
 		return unknown(T("核心正在启动", "The core is starting"), Text{},
-			T("等待几秒后重新检测。", "Wait a few seconds and run the check again."))
+			T("等几秒再重新检测。", "Wait a few seconds and run the check again."))
 	}
-	return skip(T("核心未运行，跳过"+what.ZH, "The core is not running; "+what.EN+" skipped"), Text{})
+	return skip(T("核心未运行，已跳过", "Skipped: the core is not running"), Text{})
 }
 
 func apiEndpoint(in Input) string {
@@ -279,7 +278,7 @@ func apiEndpoint(in Input) string {
 
 func checkController(ctx context.Context, in Input, _ Env, ctrl Controller) Result {
 	if !in.Core.running() {
-		return coreNotRunning(in, T("控制接口检测", "the controller check"))
+		return coreNotRunning(in)
 	}
 	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
 	defer cancel()
@@ -327,7 +326,7 @@ func checkMixedPort(ctx context.Context, in Input, env Env, ctrl Controller) Res
 
 	if !in.Core.running() {
 		if in.Core.Status == model.CoreStarting {
-			return coreNotRunning(in, Text{})
+			return coreNotRunning(in)
 		}
 		if _, err := dial(in.MixedPort); err == nil {
 			return unknown(T(fmt.Sprintf("核心未运行，但端口 %d 已被其他程序占用", in.MixedPort), fmt.Sprintf("The core is not running, but another program holds port %d", in.MixedPort)),
@@ -351,7 +350,7 @@ func checkMixedPort(ctx context.Context, in Input, env Env, ctrl Controller) Res
 		port = p
 	} else if reported {
 		return fail(T("核心没有开启任何 HTTP/SOCKS 入站端口", "The core opens no HTTP or SOCKS inbound"), Text{},
-			T("在配置属性中勾选“接管 Mixed 入站端口”，或在配置文件中设置 mixed-port。", "Tick “Override mixed inbound” in the profile's properties, or set mixed-port in the profile."))
+			T("在配置属性中勾选“接管 Mixed 入站端口与局域网设置”，或在配置文件中设置 mixed-port。", "Tick “Override mixed inbound & LAN settings” in the profile's properties, or set mixed-port in the profile."))
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	elapsed, err := dial(port)
@@ -360,7 +359,7 @@ func checkMixedPort(ctx context.Context, in Input, env Env, ctrl Controller) Res
 		return fail(T(fmt.Sprintf("Mixed 端口 %d 无法连接：%s", port, reason.ZH), fmt.Sprintf("Mixed port %d is unreachable: %s", port, reason.EN)),
 			joinText(append([]Text{Same(addr + " · " + raw)}, notes...)...),
 			T("在“日志”页查看是否有端口冲突（address already in use）。", "Look for a port conflict (address already in use) on the Logs page."),
-			T("在设置中更换 Mixed 端口后应用。", "Change the mixed port in Settings and apply it."))
+			T("在设置中更换 Mixed 端口，再点“应用端口与核心设置”。", "Change the mixed port in Settings, then apply it."))
 	}
 	return pass(T(fmt.Sprintf("Mixed 端口 %d 正在监听", port), fmt.Sprintf("Mixed port %d is listening", port)),
 		joinText(append([]Text{Same(addr + " · " + ms(elapsed))}, notes...)...))
@@ -396,34 +395,36 @@ func checkSystemProxy(ctx context.Context, in Input, env Env, _ Controller) Resu
 	if !in.SystemProxy {
 		switch {
 		case pointsHere:
-			summary := T("Livery 已关闭系统代理，但系统代理仍指向 Livery", "Livery has the system proxy off, yet the OS still points at Livery")
+			summary := T("系统代理已关闭，但系统设置仍指向 Livery", "System Proxy is off, but the OS proxy still points at Livery")
 			if !in.Core.running() {
-				summary = T("残留的系统代理指向未运行的核心，浏览器等应用可能无法上网", "A leftover system proxy points at the stopped core: browsers and other apps may be offline")
+				summary = T("系统设置里残留的代理指向未运行的核心，浏览器等应用会无法上网", "A leftover OS proxy points at the stopped core: browsers and other apps cannot connect")
 			}
 			return fail(summary, Same(want),
-				T("在概览页打开再关闭“系统代理”，即可清除残留设置。", "Turn System Proxy on and off again on the Overview to clear it."),
-				T("也可以在系统网络设置中关闭手动代理。", "Or turn off the manual proxy in the system's network settings."))
+				T("在概览页把“系统代理”打开再关闭，清除残留的设置。", "Turn System Proxy on and off again on the Overview to clear it."),
+				T("或者在系统网络设置里关闭手动代理。", "Or turn off the manual proxy in the system's network settings."))
 		case err == nil && st.Enabled:
-			return skip(T("未开启系统代理，当前系统代理由其他程序设置", "System proxy off in Livery; another program set the OS proxy"), Same(st.Server))
+			return skip(T("系统代理未开启，系统设置中的代理来自其他程序", "System Proxy is off; another program set the OS proxy"), Same(st.Server))
 		case pac:
-			return skip(T("未开启系统代理，系统正在使用 PAC 自动配置", "System proxy off in Livery; the OS uses a PAC script"), Text{})
+			return skip(T("系统代理未开启，系统正在使用 PAC 自动配置", "System Proxy is off; the OS uses a PAC script"), Text{})
 		}
-		return skip(T("未开启系统代理", "System proxy is off"), Text{})
+		return skip(T("系统代理未开启", "System Proxy is off"), Text{})
 	}
 
 	if err != nil {
-		return unknown(T("无法读取系统代理设置", "Cannot read the system proxy"), Same(err.Error()),
-			T(fmt.Sprintf("在系统网络设置中手动确认 HTTP/HTTPS 代理为 %s。", want), fmt.Sprintf("Check in the system's network settings that the HTTP/HTTPS proxy is %s.", want)),
-			T("Linux 上需要 GNOME 的 gsettings 或 KDE 的 kwriteconfig 才能读取和设置系统代理。", "On Linux, reading and setting it needs GNOME's gsettings or KDE's kwriteconfig."))
+		advice := []Text{T(fmt.Sprintf("在系统网络设置中确认 HTTP/HTTPS 代理为 %s。", want), fmt.Sprintf("Check in the system's network settings that the HTTP/HTTPS proxy is %s.", want))}
+		if in.GOOS == "linux" {
+			advice = append(advice, T("Linux 上读取和设置系统代理需要 GNOME 的 gsettings 或 KDE 的 kwriteconfig。", "On Linux, reading and setting it needs GNOME's gsettings or KDE's kwriteconfig."))
+		}
+		return unknown(T("无法读取系统代理设置", "Cannot read the system proxy"), Same(err.Error()), advice...)
 	}
-	reapply := T("在概览页关闭再打开“系统代理”重新设置；开启“代理守护”可自动恢复。", "Turn System Proxy off and on again on the Overview; Proxy Guard restores it automatically.")
+	reapply := T("在概览页把“系统代理”关闭再打开；在设置中开启“系统代理守卫”可以自动恢复。", "Turn System Proxy off and on again on the Overview; System Proxy Guard in Settings restores it automatically.")
 	switch {
 	case pac:
 		return fail(T("系统代理被 PAC 自动配置覆盖", "A PAC script overrides the system proxy"), Same(want),
 			T("在系统网络设置中关闭“自动代理配置”。", "Turn off automatic proxy configuration in the system's network settings."), reapply)
 	case !st.Enabled:
 		return fail(T("系统代理已被关闭，与 Livery 设置不一致", "The OS proxy is off, unlike Livery's setting"), Same(want),
-			T("可能被其他代理软件、安全软件或系统修改。", "Another proxy app, security software or the OS may have changed it."), reapply)
+			T("检查是否有其他代理软件或安全软件改了系统代理。", "Check whether another proxy app or security software changed it."), reapply)
 	case !pointsHere:
 		return fail(T("系统代理被改为其他地址", "The OS proxy points elsewhere"),
 			T(fmt.Sprintf("当前 %s，期望 %s", st.Server, want), fmt.Sprintf("now %s, expected %s", st.Server, want)),
@@ -431,7 +432,7 @@ func checkSystemProxy(ctx context.Context, in Input, env Env, _ Controller) Resu
 	case !st.MatchesTarget("127.0.0.1", in.MixedPort, sysproxy.NormalizeBypass(in.SystemProxyBypass)):
 		return fail(T("代理地址正确，但绕过列表与设置不一致", "The address is right, but the bypass list differs from Settings"), Same(want), reapply)
 	case !in.Core.running():
-		return fail(T("系统代理已开启，但核心未运行，依赖系统代理的应用将无法上网", "The system proxy is on but the core is not running: apps using it are offline"), Same(want),
+		return fail(T("系统代理已开启，但核心未运行，走系统代理的应用无法上网", "System Proxy is on but the core is not running: apps using it cannot connect"), Same(want),
 			T("启动核心，或在不需要代理时关闭系统代理。", "Start the core, or turn the system proxy off when you do not need it."))
 	}
 	return pass(T("系统代理与设置一致", "The system proxy matches Settings"), Same(want))
@@ -510,13 +511,13 @@ func checkDNS(ctx context.Context, in Input, env Env, ctrl Controller) Result {
 	}
 	detail := joinText(details...)
 
-	flush := T("在设置页刷新 DNS 缓存后重新检测。", "Flush the DNS cache in Settings and run the check again.")
+	flush := T("在设置的“DNS 缓存”中点“清理缓存”，再重新检测。", "Press Clear cache under DNS Cache in Settings, then run the check again.")
 	switch {
 	case sysOK && (!coreChecked || coreOK):
 		return pass(T("DNS 解析正常", "DNS resolves"), detail)
 	case sysOK:
 		return fail(T("系统 DNS 正常，但核心 DNS 解析失败", "System DNS works, but the core's DNS fails"), detail,
-			T("检查配置文件 dns 段的 nameserver 是否可用，或在配置的 DNS 模式中改用“跟随配置”。", "Check that the nameservers in the profile's dns section work, or set the profile's DNS mode to follow the profile."),
+			T("检查配置文件 dns 段的 nameserver 是否可用，或把设置中的“DNS 增强模式”改回“跟随配置”。", "Check that the nameservers in the profile's dns section work, or set DNS enhanced mode in Settings back to Use profile."),
 			flush)
 	case coreOK:
 		return fail(T("核心 DNS 正常，但系统 DNS 无法解析", "The core's DNS works, but system DNS fails"), detail,
@@ -525,7 +526,7 @@ func checkDNS(ctx context.Context, in Input, env Env, ctrl Controller) Result {
 	}
 	return fail(T("DNS 解析失败", "DNS resolution fails"), detail,
 		T("检查网卡或路由器的 DNS 设置，可改用 223.5.5.5 或 119.29.29.29 等公共 DNS。", "Check the adapter's or router's DNS, or use a public resolver such as 223.5.5.5 or 119.29.29.29."),
-		T("本地网络不通时先排查本地网络连通性。", "If the local network is down, fix that first."),
+		T("如果“本地网络连通性”也异常，先处理那一项。", "If the local network check failed too, fix that first."),
 		flush)
 }
 
@@ -544,7 +545,7 @@ func checkTUN(ctx context.Context, in Input, env Env, ctrl Controller) Result {
 		return skip(T("未开启 TUN 模式", "TUN Mode is off"), Text{})
 	}
 	if !in.Core.running() {
-		return coreNotRunning(in, T("TUN 网卡检测", "the TUN check"))
+		return coreNotRunning(in)
 	}
 	actx, cancel := context.WithTimeout(ctx, apiTimeout)
 	cfg, err := ctrl.Runtime(actx)
@@ -566,7 +567,7 @@ func checkTUN(ctx context.Context, in Input, env Env, ctrl Controller) Result {
 	if !cfg.TUN.Enable {
 		advice := []Text{tunPrivilegeAdvice(in), logs}
 		if in.Core.External {
-			advice = append(advice, T("外部核心的 TUN 由其自身配置决定，Livery 的开关对它不生效。", "An outside core's TUN follows its own config, not Livery's switch."))
+			advice = append(advice, T("外部核心按自己的配置决定是否启用 TUN，Livery 的 TUN 开关对它无效。", "An outside core follows its own config for TUN, not Livery's switch."))
 		}
 		return fail(T("已开启 TUN 模式，但核心没有启用 TUN", "TUN Mode is on, but the core has not enabled TUN"), Same(device), advice...)
 	}
@@ -638,7 +639,7 @@ func checkSubscription(ctx context.Context, in Input, env Env, _ Controller) Res
 	resp, err := client.Do(req)
 	if err != nil {
 		reason, raw := errReason(err)
-		advice := []Text{T("确认本地网络与 DNS 正常。", "Make sure the local network and DNS work.")}
+		advice := []Text{T("先看“本地网络连通性”和“DNS 解析”两项是否正常。", "See whether the local network and DNS checks pass first.")}
 		if sub.UseProxy {
 			advice = append(advice, T("当前经本地代理访问：确认节点可用，或取消“通过本地代理端口更新”后直连。", "It goes through the local proxy: make sure the node works, or untick “Update via local proxy”."))
 		} else {
@@ -657,16 +658,16 @@ func checkSubscription(ctx context.Context, in Input, env Env, _ Controller) Res
 		return pass(T("订阅服务器可以访问", "The subscription server answers"), detail)
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		return fail(T(fmt.Sprintf("订阅服务器拒绝访问 (HTTP %d)", code), fmt.Sprintf("The subscription server refused access (HTTP %d)", code)), detail,
-			T("订阅可能已过期、流量用尽或令牌失效。", "The subscription may have expired, run out of traffic, or its token may be revoked."), refetch,
-			T("部分服务商限制 User-Agent，可在导入时改用 clash.meta 等标识。", "Some providers check the User-Agent: try one such as clash.meta."))
+			T("到服务商处确认订阅没有过期、流量没有用完。", "Check with the provider that the subscription has not expired or run out of traffic."), refetch,
+			T("部分服务商会检查 User-Agent，可以重新导入订阅并填写 clash.meta 等 User-Agent。", "Some providers check the User-Agent: import the subscription again with one such as clash.meta."))
 	case code == http.StatusNotFound || code == http.StatusGone:
 		return fail(T(fmt.Sprintf("订阅地址不存在 (HTTP %d)", code), fmt.Sprintf("The subscription is gone (HTTP %d)", code)), detail, refetch)
 	case code == http.StatusTooManyRequests:
 		return fail(T("订阅请求过于频繁 (HTTP 429)", "Too many subscription requests (HTTP 429)"), detail,
-			T("稍后再试，并避免频繁手动更新。", "Try again later, and update less often."))
+			T("过一会儿再试，不要频繁手动更新。", "Try again later, and update less often."))
 	case code >= 500:
 		return fail(T(fmt.Sprintf("订阅服务器出错 (HTTP %d)", code), fmt.Sprintf("The subscription server failed (HTTP %d)", code)), detail,
-			T("服务商暂时故障，稍后重试或联系服务商。", "The provider has a problem: try later or contact them."))
+			T("服务商那边出错了，稍后再试或联系服务商。", "The provider has a problem: try later or contact them."))
 	}
 	return fail(T(fmt.Sprintf("订阅服务器返回 HTTP %d", code), fmt.Sprintf("The subscription server answered HTTP %d", code)), detail, refetch)
 }

@@ -129,7 +129,6 @@ type Core struct {
 	StartedAt        time.Time
 }
 
-// running reports whether the core serves.
 func (c Core) running() bool { return c.Status == model.CoreRunning }
 
 // Subscription is the active profile, as far as fetching it goes.
@@ -262,7 +261,7 @@ func Run(ctx context.Context, in Input, env Env, ctrl Controller, report func(Re
 				r = Result{
 					Status:  Unknown,
 					Summary: T("检测超时或已取消", "Timed out or canceled"),
-					Advice:  []Text{T("稍后重新检测；如果持续超时，检查网络是否拥堵。", "Run it again later; if it keeps timing out, check whether the network is congested.")},
+					Advice:  []Text{T("重新检测一次；一直超时的话，到“日志”页看有没有报错。", "Run it again; if it keeps timing out, look for errors on the Logs page.")},
 				}
 			}
 			r.ID = id
