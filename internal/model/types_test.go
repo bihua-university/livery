@@ -1,7 +1,10 @@
 package model
 
 import (
+	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/bihua-university/livery/internal/sysproxy"
 )
@@ -111,5 +114,68 @@ func TestResolveGitHubReleaseCandidates(t *testing.T) {
 	direct := ResolveGitHubReleaseCandidates(DownloadSourceGitHub, api)
 	if len(direct) != 1 || direct[0].Mirror || direct[0].URL != api {
 		t.Fatalf("unexpected GitHub direct release chain: %+v", direct)
+	}
+}
+
+func TestConnectionEqual(t *testing.T) {
+	start := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	base := Connection{
+		ID: "conn-1",
+		Metadata: ConnectionMetadata{
+			Network:         "tcp",
+			Type:            "HTTPS",
+			SourceIP:        "127.0.0.1",
+			DestinationIP:   "93.184.216.34",
+			SourcePort:      "54321",
+			DestinationPort: "443",
+			Host:            "example.com",
+			DNSMode:         "normal",
+			ProcessPath:     "browser.exe",
+			RemoteDest:      "example.com:443",
+		},
+		Upload:       1024,
+		Download:     4096,
+		Start:        start,
+		Chains:       []string{"JP-01", "Proxy"},
+		Rule:         "Match",
+		RulePayload:  "example.com",
+		UploadRate:   128,
+		DownloadRate: 512,
+		RateKnown:    true,
+	}
+
+	clone := base
+	clone.Chains = slices.Clone(base.Chains)
+	clone.Start = start.In(time.FixedZone("UTC+8", 8*3600))
+	if !base.Equal(clone) {
+		t.Fatal("identical Connection with cloned Chains and same instant Start should be equal")
+	}
+
+	mutations := []struct {
+		name   string
+		mutate func(*Connection)
+	}{
+		{"ID", func(c *Connection) { c.ID = "conn-2" }},
+		{"Metadata", func(c *Connection) { c.Metadata.Host = "other.example.com" }},
+		{"Upload", func(c *Connection) { c.Upload = 2048 }},
+		{"Download", func(c *Connection) { c.Download = 8192 }},
+		{"Start", func(c *Connection) { c.Start = start.Add(time.Second) }},
+		{"Chains", func(c *Connection) { c.Chains = []string{"US-01", "Proxy"} }},
+		{"Rule", func(c *Connection) { c.Rule = "DOMAIN" }},
+		{"RulePayload", func(c *Connection) { c.RulePayload = "other.com" }},
+		{"UploadRate", func(c *Connection) { c.UploadRate = 256 }},
+		{"DownloadRate", func(c *Connection) { c.DownloadRate = 1024 }},
+		{"RateKnown", func(c *Connection) { c.RateKnown = false }},
+	}
+	if got, want := len(mutations), reflect.TypeFor[Connection]().NumField(); got != want {
+		t.Fatalf("TestConnectionEqual covers %d fields, Connection has %d: update Connection.Equal and this test", got, want)
+	}
+	for _, tc := range mutations {
+		other := base
+		other.Chains = slices.Clone(base.Chains)
+		tc.mutate(&other)
+		if base.Equal(other) {
+			t.Errorf("Connection.Equal ignored change to %s", tc.name)
+		}
 	}
 }

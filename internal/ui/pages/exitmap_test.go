@@ -435,3 +435,46 @@ func TestExitMapComesToRestWhileNothingFlows(t *testing.T) {
 		}
 	}
 }
+
+func TestExitRowEqual(t *testing.T) {
+	base := exitRow{
+		index: 1,
+		route: app.ExitRoute{
+			Key:    "Proxy",
+			Node:   "JP-01",
+			Groups: []string{"Proxy"},
+			Rate:   512,
+		},
+		delay:   42,
+		testing: false,
+	}
+	same := base
+	same.route.Groups = []string{"Proxy"}
+	if !base.Equal(same) {
+		t.Fatal("identical exitRow should be equal")
+	}
+
+	diffIndex := base
+	diffIndex.index = 2
+	if base.Equal(diffIndex) {
+		t.Error("exitRow.Equal ignored index change")
+	}
+
+	diffDelay := base
+	diffDelay.delay = 99
+	if base.Equal(diffDelay) {
+		t.Error("exitRow.Equal ignored delay change")
+	}
+
+	diffTesting := base
+	diffTesting.testing = true
+	if base.Equal(diffTesting) {
+		t.Error("exitRow.Equal ignored testing change")
+	}
+
+	diffRoute := base
+	diffRoute.route.Groups = []string{"Streaming"}
+	if base.Equal(diffRoute) {
+		t.Error("exitRow.Equal ignored route change")
+	}
+}

@@ -116,6 +116,9 @@ func syncViewState(a *app.App, v viewState) {
 
 func shell(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	bar := ui.Current().TitleBar()
+	maximizedFrame := s.Of(s.Margin(0), s.Radius(0))
+	windowedFrame := s.Of(s.Margin(4, 4, 4, 0), s.Radius(theme.RadiusXL), s.BorderWidth(1), s.BorderColor(p.Border))
+	maximized := ui.NewMemo(components.Live(a, func() bool { return a.Maximized }))
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
 		buildSidebar(a, p, ts, bar)
 
@@ -126,11 +129,10 @@ func shell(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			s.Background(p.Background),
 			s.Overflow(s.Clip),
 			s.Dynamic(func() s.Attr {
-				a.Track()
-				if a.Maximized {
-					return s.Of(s.Margin(0), s.Radius(0))
+				if maximized.Get() {
+					return maximizedFrame
 				}
-				return s.Of(s.Margin(4, 4, 4, 0), s.Radius(theme.RadiusXL), s.BorderWidth(1), s.BorderColor(p.Border))
+				return windowedFrame
 			}),
 		).Children(func() {
 			buildHeader(a, p, ts, bar)

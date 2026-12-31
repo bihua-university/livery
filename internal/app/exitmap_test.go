@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -609,5 +610,65 @@ func TestExitRouteFlowsOnlyWhileBytesMove(t *testing.T) {
 	}
 	if r := step(5, 4<<20); !r.Flowing {
 		t.Fatalf("traffic again: %+v, want it flowing", r)
+	}
+}
+
+func TestExitRouteEqual(t *testing.T) {
+	tokyo := geo.Place{Country: "JP", ZH: "东京", EN: "Tokyo", Lat: 35.68, Lon: 139.69}
+	la := geo.Place{Country: "US", ZH: "洛杉矶", EN: "Los Angeles", Lat: 34.05, Lon: -118.24}
+	base := ExitRoute{
+		Key:           "Proxy",
+		Node:          "JP-01",
+		Groups:        []string{"Proxy", "Streaming"},
+		Place:         tokyo,
+		Source:        ExitMeasured,
+		Named:         tokyo,
+		Locating:      false,
+		MeasureFailed: false,
+		IP:            "203.0.113.1",
+		ASN:           13335,
+		Org:           "Cloudflare, Inc.",
+		Rate:          1024,
+		Share:         0.5,
+		Conns:         2,
+		Flowing:       true,
+	}
+
+	clone := base
+	clone.Groups = slices.Clone(base.Groups)
+	if !base.Equal(clone) {
+		t.Fatal("identical ExitRoute with cloned Groups should be equal")
+	}
+
+	mutations := []struct {
+		name   string
+		mutate func(*ExitRoute)
+	}{
+		{"Key", func(r *ExitRoute) { r.Key = "Other" }},
+		{"Node", func(r *ExitRoute) { r.Node = "US-01" }},
+		{"Groups", func(r *ExitRoute) { r.Groups = []string{"Proxy"} }},
+		{"Place", func(r *ExitRoute) { r.Place = la }},
+		{"Source", func(r *ExitRoute) { r.Source = ExitByName }},
+		{"Named", func(r *ExitRoute) { r.Named = la }},
+		{"Locating", func(r *ExitRoute) { r.Locating = true }},
+		{"MeasureFailed", func(r *ExitRoute) { r.MeasureFailed = true }},
+		{"IP", func(r *ExitRoute) { r.IP = "203.0.113.2" }},
+		{"ASN", func(r *ExitRoute) { r.ASN = 15169 }},
+		{"Org", func(r *ExitRoute) { r.Org = "Google LLC" }},
+		{"Rate", func(r *ExitRoute) { r.Rate = 2048 }},
+		{"Share", func(r *ExitRoute) { r.Share = 0.75 }},
+		{"Conns", func(r *ExitRoute) { r.Conns = 3 }},
+		{"Flowing", func(r *ExitRoute) { r.Flowing = false }},
+	}
+	if got, want := len(mutations), reflect.TypeFor[ExitRoute]().NumField(); got != want {
+		t.Fatalf("TestExitRouteEqual covers %d fields, ExitRoute has %d: update ExitRoute.Equal and this test", got, want)
+	}
+	for _, tc := range mutations {
+		other := base
+		other.Groups = slices.Clone(base.Groups)
+		tc.mutate(&other)
+		if base.Equal(other) {
+			t.Errorf("ExitRoute.Equal ignored change to %s", tc.name)
+		}
 	}
 }

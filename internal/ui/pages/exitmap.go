@@ -3,7 +3,6 @@ package pages
 import (
 	"fmt"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -22,7 +21,7 @@ import (
 // call to call, so the memo keeps a copy of its own.
 func exitRoutesMemo(a *app.App) *ui.Memo[[]app.ExitRoute] {
 	return ui.NewMemoFunc(live(a, func() []app.ExitRoute { return slices.Clone(a.ExitRoutes()) }), func(x, y []app.ExitRoute) bool {
-		return reflect.DeepEqual(x, y)
+		return slices.EqualFunc(x, y, app.ExitRoute.Equal)
 	})
 }
 
@@ -409,6 +408,14 @@ type exitRow struct {
 	route   app.ExitRoute
 	delay   int
 	testing bool
+}
+
+// Equal reports whether r and other render the same exit row.
+func (r exitRow) Equal(other exitRow) bool {
+	return r.index == other.index &&
+		r.delay == other.delay &&
+		r.testing == other.testing &&
+		r.route.Equal(other.route)
 }
 
 // selfShown is where the list says this device is.

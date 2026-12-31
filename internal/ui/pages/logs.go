@@ -57,13 +57,7 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			})
 
 			components.ActionButton(p, ts, nil, a.Tr("自动滚动", "Auto-scroll")).
-				Style(s.Dynamic(func() s.Attr {
-					a.Track()
-					if a.LogAutoScroll {
-						return s.Of(s.Background(p.Selected), s.BorderColor(p.Primary))
-					}
-					return s.Attr{}
-				})).
+				Style(s.When(live(a, func() bool { return a.LogAutoScroll }), s.Background(p.Selected), s.BorderColor(p.Primary))).
 				OnClick(a.Act(func() { a.LogAutoScroll = !a.LogAutoScroll }))
 
 			components.LiveActionButton(p, ts, func() (*ui.SVG, string) {

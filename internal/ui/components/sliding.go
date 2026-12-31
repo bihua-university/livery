@@ -25,24 +25,28 @@ func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active fun
 		itemHeight float32 = 34
 		itemGap    float32 = 2
 	)
-	activeIndex := func() int {
-		id := active()
+	activeID := ui.NewMemo(active)
+	selected := ui.NewSelector(activeID)
+	activeIndex := ui.NewMemo(func() int {
+		id := activeID.Get()
 		for i, item := range items {
 			if item.ID == id {
 				return i
 			}
 		}
 		return -1
-	}
+	})
+	activeStyle := s.Of(s.TextColor(p.Foreground), s.FontWeight(s.Semibold))
+	hoverStyle := s.Hover(s.Background(p.Hover))
 	ui.Column().Key("sliding-nav").Style(s.Grow(1), s.Gap(itemGap)).Children(func() {
 		// Paint the active pill as a sibling before all nav buttons so its opaque
 		// background never covers earlier tabs while gliding downward.
-		ui.Show(func() bool { return activeIndex() >= 0 }, func() {
+		ui.Show(func() bool { return activeIndex.Get() >= 0 }, func() {
 			ui.Box().Key("sliding-nav-pill").Style(
 				s.Position(s.Absolute),
 				s.Left(0), s.Right(0),
 				s.Height(itemHeight),
-				s.Top(func() float32 { return float32(max(activeIndex(), 0)) * (itemHeight + itemGap) }),
+				s.Top(func() float32 { return float32(max(activeIndex.Get(), 0)) * (itemHeight + itemGap) }),
 				s.Radius(theme.RadiusLG),
 				s.Background(p.NavActive),
 				s.BorderWidth(1),
@@ -51,8 +55,8 @@ func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active fun
 			)
 		})
 		for _, item := range items {
-			on := func() bool { return active() == item.ID }
-			ui.ButtonBase().Key("nav-"+item.ID).Style(
+			id := item.ID
+			ui.ButtonBase().Key("nav-"+id).Style(
 				s.Height(itemHeight),
 				s.Padding(0, 8),
 				s.Gap(8),
@@ -61,12 +65,12 @@ func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active fun
 				s.Cursor(s.CursorPointer),
 				s.TextColor(p.ForegroundSubtle),
 				s.Dynamic(func() s.Attr {
-					if on() {
-						return s.Of(s.TextColor(p.Foreground), s.FontWeight(s.Semibold))
+					if selected.Is(id) {
+						return activeStyle
 					}
-					return s.Hover(s.Background(p.Hover))
+					return hoverStyle
 				}),
-			).Label(item.Label).OnClick(func() { onSelect(item.ID) }).Children(func() {
+			).Label(item.Label).OnClick(func() { onSelect(id) }).Children(func() {
 				ui.Icon(item.Icon).Style(s.FontSize(16))
 				ui.Text(item.Label).Style(s.FontSize(ts.Base), s.Grow(1), s.SingleLine(true))
 				if item.Badge != nil {

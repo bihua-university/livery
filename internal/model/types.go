@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -515,6 +516,21 @@ type Connection struct {
 	UploadRate   int64 `json:"-"`
 	DownloadRate int64 `json:"-"`
 	RateKnown    bool  `json:"-"`
+}
+
+// Equal reports whether c and other have the same connection fields.
+func (c Connection) Equal(other Connection) bool {
+	return c.ID == other.ID &&
+		c.Upload == other.Upload &&
+		c.Download == other.Download &&
+		c.UploadRate == other.UploadRate &&
+		c.DownloadRate == other.DownloadRate &&
+		c.RateKnown == other.RateKnown &&
+		c.Rule == other.Rule &&
+		c.RulePayload == other.RulePayload &&
+		c.Metadata == other.Metadata &&
+		c.Start.Equal(other.Start) &&
+		slices.Equal(c.Chains, other.Chains)
 }
 
 // ConnectionsSnapshot is returned by Clash API /connections.

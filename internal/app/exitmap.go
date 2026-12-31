@@ -64,6 +64,25 @@ type ExitRoute struct {
 // Located reports whether the map knows where the node exits, measured or by its name.
 func (r ExitRoute) Located() bool { return r.Source != ExitUnknown }
 
+// Equal reports whether r and other carry the same route state.
+func (r ExitRoute) Equal(other ExitRoute) bool {
+	return r.Key == other.Key &&
+		r.Node == other.Node &&
+		r.Place == other.Place &&
+		r.Source == other.Source &&
+		r.Named == other.Named &&
+		r.Locating == other.Locating &&
+		r.MeasureFailed == other.MeasureFailed &&
+		r.IP == other.IP &&
+		r.ASN == other.ASN &&
+		r.Org == other.Org &&
+		r.Rate == other.Rate &&
+		r.Share == other.Share &&
+		r.Conns == other.Conns &&
+		r.Flowing == other.Flowing &&
+		slices.Equal(r.Groups, other.Groups)
+}
+
 // Mismatch reports whether the node was measured to exit in another country than its name says.
 func (r ExitRoute) Mismatch() bool {
 	return r.Source == ExitMeasured && r.Named.Country != "" && r.Named.Country != r.Place.Country
