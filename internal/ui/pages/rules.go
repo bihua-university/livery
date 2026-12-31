@@ -147,6 +147,15 @@ func customRulesCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			ui.Text(live(a, func() string { return fmt.Sprintf("%d", len(a.SettingsData.CustomRules)) })).
 				Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtle))
 		})
+		rowStyle := s.Of(
+			s.Background(p.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(p.Border),
+			s.Radius(theme.RadiusLG),
+			s.Padding(6, 10),
+			s.Gap(10),
+		)
+		mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
 		ui.Column().Style(s.Gap(6)).Children(func() {
 			ui.For(live(a, func() []ruleRowCustom {
 				out := make([]ruleRowCustom, len(a.SettingsData.CustomRules))
@@ -155,7 +164,7 @@ func customRulesCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				}
 				return out
 			}), func(r ruleRowCustom) string { return r.rule.ID }, func(r ruleRowCustom) {
-				customRuleRow(a, p, ts, r)
+				customRuleRow(a, p, ts, rowStyle, mono, r)
 			})
 		})
 	})
@@ -167,17 +176,9 @@ type ruleRowCustom struct {
 	rule  model.CustomRule
 }
 
-func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, cr ruleRowCustom) {
+func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, rowStyle, mono s.Attr, cr ruleRowCustom) {
 	r, idx := cr.rule, cr.index
-	mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
-	ui.Row().Key("crule-"+r.ID).Style(
-		s.Background(p.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(p.Border),
-		s.Radius(theme.RadiusLG),
-		s.Padding(6, 10),
-		s.Gap(10),
-	).Children(func() {
+	ui.Row().Key("crule-" + r.ID).Style(rowStyle).Children(func() {
 		enabled := ui.NewSignal(r.Enabled)
 		components.Toggle(p, enabled).Key("crule-sw-" + r.ID).Label(r.Pattern).OnChange(a.Act(func() {
 			if idx >= len(a.SettingsData.CustomRules) || a.SettingsData.CustomRules[idx].ID != r.ID {

@@ -468,9 +468,10 @@ func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Mem
 					}
 					return out
 				})
+				st := newExitRowStyles(p, ts)
 				ui.ScrollView().Key("exit-list").Style(s.Grow(1), s.MinHeight(0), s.Gap(6)).Children(func() {
 					ui.For(rows, func(r exitRow) string { return r.route.Key }, func(r exitRow) {
-						exitMapRow(a, p, ts, r)
+						exitMapRowStyled(a, p, ts, st, r)
 					})
 				})
 			}
@@ -507,7 +508,38 @@ func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Mem
 	}).Style(s.Width(292), s.NoShrink(true), s.MinHeight(0), s.Padding(12, 14), s.Gap(8))
 }
 
+type exitRowStyles struct {
+	row        s.Attr
+	swatchBase s.Attr
+	swatchIdle s.Attr
+	mono       s.Attr
+}
+
+func newExitRowStyles(p theme.Palette, ts theme.TypeScale) exitRowStyles {
+	swatchBase := s.Of(s.Width(8), s.Height(8), s.NoShrink(true), s.Radius(theme.RadiusFull))
+	return exitRowStyles{
+		row: s.Of(
+			s.Padding(8, 10),
+			s.Gap(10),
+			s.Justify(s.Start),
+			s.Radius(theme.RadiusLG),
+			s.Background(p.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(p.Border),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+		),
+		swatchBase: swatchBase,
+		swatchIdle: s.Of(swatchBase, s.Opacity(0.4)),
+		mono:       s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.SingleLine(true)),
+	}
+}
+
 func exitMapRow(a *app.App, p theme.Palette, ts theme.TypeScale, row exitRow) {
+	exitMapRowStyled(a, p, ts, newExitRowStyles(p, ts), row)
+}
+
+func exitMapRowStyled(a *app.App, p theme.Palette, ts theme.TypeScale, st exitRowStyles, row exitRow) {
 	r := row.route
 	where := a.Tr("位置未知", "Unknown location")
 	if r.Located() {
@@ -521,28 +553,18 @@ func exitMapRow(a *app.App, p theme.Palette, ts theme.TypeScale, row exitRow) {
 		group = r.Groups[0]
 	}
 
-	ui.ButtonBase().Key("exit-"+r.Key).Style(
-		s.Padding(8, 10),
-		s.Gap(10),
-		s.Justify(s.Start),
-		s.Radius(theme.RadiusLG),
-		s.Background(p.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(p.Border),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
-	).Label(r.Node + " · " + where).Tooltip(exitTooltip(a, r)).OnClick(a.Act(func() {
+	ui.ButtonBase().Key("exit-" + r.Key).Style(st.row).Label(r.Node + " · " + where).Tooltip(exitTooltip(a, r)).OnClick(a.Act(func() {
 		if group == "" {
 			a.SetActivePage(app.PageProxies)
 			return
 		}
 		a.OpenGroup(group)
 	})).Children(func() {
-		swatch := s.Of(s.Width(8), s.Height(8), s.NoShrink(true), s.Radius(theme.RadiusFull), s.Background(exitColor(p, row.index)))
+		swatch := st.swatchBase
 		if r.Conns == 0 {
-			swatch = s.Of(swatch, s.Opacity(0.4))
+			swatch = st.swatchIdle
 		}
-		ui.Box().Style(swatch)
+		ui.Box().Style(swatch, s.Background(exitColor(p, row.index)))
 
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Row().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
@@ -562,11 +584,10 @@ func exitMapRow(a *app.App, p theme.Palette, ts theme.TypeScale, row exitRow) {
 		if r.Conns > 0 {
 			rate = components.FormatRate(r.Rate)
 		}
-		mono := s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.SingleLine(true))
 		ui.Column().Style(s.NoShrink(true), s.Gap(2), s.Align(s.End)).Children(func() {
 			ui.Text(components.FormatLatency(row.delay, row.testing, a.Tr("超时", "Timeout"))).
-				Style(mono, s.TextColor(components.LatencyTextColor(p, row.delay, row.testing)))
-			ui.Text(rate).Style(mono, s.TextColor(p.ForegroundSubtlest))
+				Style(st.mono, s.TextColor(components.LatencyTextColor(p, row.delay, row.testing)))
+			ui.Text(rate).Style(st.mono, s.TextColor(p.ForegroundSubtlest))
 		})
 	})
 }

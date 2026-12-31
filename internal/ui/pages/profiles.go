@@ -35,12 +35,14 @@ func Profiles(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 		globalScriptBar(a, p, ts)
 
+		cardNormal := s.Of(components.CardStyle(p), s.Gap(10))
+		cardActive := s.Of(cardNormal, s.BorderColor(p.Primary), s.Background(p.CardSelected))
 		ui.ScrollView().Key("profiles-scroll").TrackScroll(a.ProfilesScroll).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Box().Style(s.Columns(s.Repeat(2, s.Fr(1))), s.Gap(12)).Children(func() {
 				ui.For(live(a, func() []profileCardModel { return profileCards(a) }), func(m profileCardModel) string {
 					return m.prof.ID
 				}, func(m profileCardModel) {
-					profileCard(a, p, ts, m)
+					profileCard(a, p, ts, cardNormal, cardActive, m)
 				})
 			})
 		})
@@ -116,13 +118,13 @@ func globalScriptBar(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	})
 }
 
-func profileCard(a *app.App, p theme.Palette, ts theme.TypeScale, m profileCardModel) {
+func profileCard(a *app.App, p theme.Palette, ts theme.TypeScale, cardNormal, cardActive s.Attr, m profileCardModel) {
 	prof := m.prof
-	card := components.CardStyle(p)
+	card := cardNormal
 	if m.active {
-		card = s.Of(card, s.BorderColor(p.Primary), s.Background(p.CardSelected))
+		card = cardActive
 	}
-	ui.Column().Key("prof-"+prof.ID).Style(card, s.Gap(10)).Children(func() {
+	ui.Column().Key("prof-" + prof.ID).Style(card).Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.Text(prof.Name).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
 			if m.active {

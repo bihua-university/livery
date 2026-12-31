@@ -45,7 +45,7 @@ func toggleTrack(el ui.Element, p theme.Palette, on *ui.Signal[bool], w, h float
 			s.Radius(d/2),
 			s.Background(p.AccentForeground),
 			s.Shadow(s.BoxShadow{Y: 1, Blur: 2.5, Color: s.RGBA(0, 0, 0, 0.22)}),
-			s.X(func() float32 { return pos.Get() * (w - h) }),
+			ui.LivePose(func() s.Transform { return s.Transform{X: pos.Get() * (w - h)} }),
 		)
 	})
 }

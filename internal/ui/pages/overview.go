@@ -458,19 +458,20 @@ func overviewBottomRow(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					a.Tr("启动核心后显示当前策略组节点", "Start the core to view active groups"),
 					nil)
 			}, func() {
+				rowStyle := s.Of(
+					s.Padding(7, 10),
+					s.Gap(8),
+					s.Justify(s.Start),
+					s.Radius(theme.RadiusLG),
+					s.Background(p.Surface),
+					s.BorderWidth(1),
+					s.BorderColor(p.Border),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+				)
 				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(6), s.Overflow(s.Clip)).Children(func() {
 					ui.For(groups, func(g groupSummary) string { return g.name }, func(g groupSummary) {
-						ui.ButtonBase().Key("ov-grp-"+g.name).Style(
-							s.Padding(7, 10),
-							s.Gap(8),
-							s.Justify(s.Start),
-							s.Radius(theme.RadiusLG),
-							s.Background(p.Surface),
-							s.BorderWidth(1),
-							s.BorderColor(p.Border),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
-						).Label(g.name).OnClick(a.Act(func() { a.OpenGroup(g.name) })).Children(func() {
+						ui.ButtonBase().Key("ov-grp-"+g.name).Style(rowStyle).Label(g.name).OnClick(a.Act(func() { a.OpenGroup(g.name) })).Children(func() {
 							ui.Text(g.name).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
 							if g.now != "" {
 								ui.Text(g.now).Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.IconBlue), s.SingleLine(true))

@@ -130,16 +130,19 @@ func logsList(a *app.App, p theme.Palette, ts theme.TypeScale, follow bool) {
 	})
 	key := func(r logRow) string { return r.key }
 	mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()))
+	rowBase := s.Of(s.Padding(4, 12), s.Gap(10), s.Align(s.Start))
+	rowWarn := s.Of(rowBase, s.Background(p.WarningSurface))
+	rowErr := s.Of(rowBase, s.Background(p.DestructiveSurface))
 	list := ui.List(rows, key, func(r logRow, _ ui.ListRow) {
 		entry := r.entry
-		row := s.Of(s.Padding(4, 12), s.Gap(10), s.Align(s.Start))
+		row := rowBase
 		lvlColor := p.ForegroundSubtle
 		switch entry.Level {
 		case "warning", "warn":
-			row = s.Of(row, s.Background(p.WarningSurface))
+			row = rowWarn
 			lvlColor = p.WarningSurfaceForeground
 		case "error", "fatal":
-			row = s.Of(row, s.Background(p.DestructiveSurface))
+			row = rowErr
 			lvlColor = p.DestructiveSurfaceFg
 		case "info":
 			lvlColor = p.IconBlue
