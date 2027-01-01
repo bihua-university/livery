@@ -571,8 +571,20 @@ func (m *Manager) Render(prof model.Profile, raw []byte, settings model.AppSetti
 	if opts.IncludeProbe {
 		probe = m.ExitProbe()
 	}
+	activeID := prof.ID
+	if activeID == "" {
+		activeID = settings.ActiveProfileID
+	}
 	scripts := mihomoScripts{
 		TimeoutMs: settings.ScriptTimeoutMs,
+		API: scriptHostAPI{
+			ListProfiles: func() []ScriptProfileMeta {
+				return m.scriptProfiles(activeID)
+			},
+			ReadProfileJSON: func(nameOrID string) (string, []byte, bool, error) {
+				return m.readProfileJSONWithOverride(nameOrID, prof.ID, raw)
+			},
+		},
 	}
 	if opts.LogOutput {
 		m.mu.RLock()
@@ -623,6 +635,78 @@ func (m *Manager) RenderProfileByID(id string, settings model.AppSettings, opts 
 		return nil, err
 	}
 	return m.Render(prof, raw, settings, opts)
+}
+
+func (m *Manager) scriptProfiles(activeID string) []ScriptProfileMeta {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]ScriptProfileMeta, 0, len(m.profiles))
+	for _, p := range m.profiles {
+		out = append(out, ScriptProfileMeta{
+			ID:     p.ID,
+			Name:   p.Name,
+			Kind:   p.Kind,
+			Active: p.ID == activeID,
+		})
+	}
+	return out
+}
+
+func (m *Manager) readProfileJSONWithOverride(nameOrID, overrideID string, overrideRaw []byte) (string, []byte, bool, error) {
+	trimmed := strings.TrimSpace(nameOrID)
+	if trimmed == "" {
+		return "", nil, false, nil
+	}
+	m.mu.RLock()
+	var target model.Profile
+	found := false
+	// Match exact ID first, then exact Name, then trimmed Name so names with padding round-trip.
+	for _, p := range m.profiles {
+		if p.ID == nameOrID || p.ID == trimmed {
+			target = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		for _, p := range m.profiles {
+			if p.Name == nameOrID {
+				target = p
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		for _, p := range m.profiles {
+			if strings.TrimSpace(p.Name) == trimmed {
+				target = p
+				found = true
+				break
+			}
+		}
+	}
+	m.mu.RUnlock()
+	if !found {
+		return "", nil, false, nil
+	}
+	raw := overrideRaw
+	if overrideID == "" || target.ID != overrideID || len(raw) == 0 {
+		var err error
+		raw, err = os.ReadFile(m.ProfilePath(target))
+		if err != nil {
+			return target.ID, nil, true, err
+		}
+	}
+	cfg, err := parseRawProfileConfig(raw)
+	if err != nil {
+		return target.ID, nil, true, err
+	}
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return target.ID, nil, true, err
+	}
+	return target.ID, encoded, true, nil
 }
 
 // RenderActive compiles proposed settings, with the exit probe's entry, without replacing the

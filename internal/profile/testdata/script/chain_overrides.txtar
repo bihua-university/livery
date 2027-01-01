@@ -1,0 +1,22 @@
+Fixtures for TestMihomoExtensionScriptChainOverridesAndInvariants.
+
+-- global.js --
+function main(config, profileName) {
+  console.log("global ran for", profileName);
+  config["mixed-port"] = 17899;
+  config["log-level"] = "debug";
+  config.tun = { enable: true, stack: "gvisor", mtu: 1500 };
+  config["external-controller"] = "0.0.0.0:9999";
+  config.secret = "hijacked";
+  config["proxy-groups"] = [{ name: "ScriptGroup", type: "select", proxies: ["DIRECT"] }];
+  config.rules = ["DOMAIN-SUFFIX,global.example,ScriptGroup", "MATCH,ScriptGroup"];
+  return config;
+}
+
+-- profile.js --
+const main = (config, profileName) => {
+  console.warn("profile ran for", profileName);
+  config.tun.mtu = 1400;
+  config.rules.unshift("DOMAIN-SUFFIX,profile.example,DIRECT");
+  return config;
+};

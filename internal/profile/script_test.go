@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,45 @@ import (
 
 	"github.com/bihua-university/livery/internal/model"
 )
+
+func parseTxtarFixture(t *testing.T, archive string) map[string][]byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "script", archive))
+	if err != nil {
+		t.Fatalf("read txtar fixture %s: %v", archive, err)
+	}
+	files := make(map[string][]byte)
+	var curName string
+	var curBuf strings.Builder
+	flush := func() {
+		if curName != "" {
+			files[curName] = []byte(curBuf.String())
+			curBuf.Reset()
+		}
+	}
+	for _, line := range strings.SplitAfter(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSuffix(line, "\n")
+		if strings.HasPrefix(trimmed, "-- ") && strings.HasSuffix(trimmed, " --") && len(trimmed) > 6 {
+			flush()
+			curName = strings.TrimSpace(trimmed[3 : len(trimmed)-3])
+			continue
+		}
+		if curName != "" {
+			curBuf.WriteString(line)
+		}
+	}
+	flush()
+	return files
+}
+
+func fixtureFile(t *testing.T, files map[string][]byte, name string) string {
+	t.Helper()
+	b, ok := files[name]
+	if !ok {
+		t.Fatalf("missing file %q in txtar fixture", name)
+	}
+	return string(b)
+}
 
 func TestMihomoExtensionScriptChainOverridesAndInvariants(t *testing.T) {
 	dir := t.TempDir()
@@ -33,27 +73,9 @@ func TestMihomoExtensionScriptChainOverridesAndInvariants(t *testing.T) {
 		t.Fatal("expected default profile")
 	}
 
-	globalJS := `
-function main(config, profileName) {
-  console.log("global ran for", profileName);
-  config["mixed-port"] = 17899;
-  config["log-level"] = "debug";
-  config.tun = { enable: true, stack: "gvisor", mtu: 1500 };
-  config["external-controller"] = "0.0.0.0:9999";
-  config.secret = "hijacked";
-  config["proxy-groups"] = [{ name: "ScriptGroup", type: "select", proxies: ["DIRECT"] }];
-  config.rules = ["DOMAIN-SUFFIX,global.example,ScriptGroup", "MATCH,ScriptGroup"];
-  return config;
-}
-`
-	profileJS := `
-const main = (config, profileName) => {
-  console.warn("profile ran for", profileName);
-  config.tun.mtu = 1400;
-  config.rules.unshift("DOMAIN-SUFFIX,profile.example,DIRECT");
-  return config;
-};
-`
+	fx := parseTxtarFixture(t, "chain_overrides.txtar")
+	globalJS := fixtureFile(t, fx, "global.js")
+	profileJS := fixtureFile(t, fx, "profile.js")
 	if err := mgr.WriteGlobalScript(globalJS); err != nil {
 		t.Fatal(err)
 	}
@@ -237,19 +259,8 @@ func TestMihomoExtensionScriptFakeIPv6CarvedFromTUNExcludes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	globalJS := `
-function main(config) {
-  config.dns = {
-    enable: true,
-    ipv6: true,
-    "enhanced-mode": "fake-ip",
-    "fake-ip-range": "198.18.0.1/16",
-    "fake-ip-range6": "fdfe:dcba:9876::1/64",
-    nameserver: ["https://223.5.5.5/dns-query"],
-  };
-  return config;
-}
-`
+	fx := parseTxtarFixture(t, "fake_ipv6_dns.txtar")
+	globalJS := fixtureFile(t, fx, "global.js")
 	if err := mgr.WriteGlobalScript(globalJS); err != nil {
 		t.Fatal(err)
 	}
@@ -302,5 +313,105 @@ function main(config) {
 	restoredDNS := restored["dns"].(map[string]any)
 	if restoredDNS["enable"] != true || restoredDNS["ipv6"] != true || restoredDNS["fake-ip-range6"] != defaultMihomoFakeIPRange6 {
 		t.Fatalf("expected TUN invariant to restore IPv6 DNS after deletion, got %+v", restoredDNS)
+	}
+}
+
+func TestMihomoScriptLiveryProfileAPI(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	active, ok := mgr.ActiveProfile()
+	if !ok {
+		t.Fatal("expected active profile")
+	}
+	fx := parseTxtarFixture(t, "livery_profile_api.txtar")
+	if err := os.WriteFile(mgr.ProfilePath(active), fx["entry.yaml"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exitProf, err := mgr.CreateBlank("Home Exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mgr.ProfilePath(exitProf), fx["exit.yaml"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Attach a script to exitProf that must NOT run recursively when read from active's script.
+	if err := mgr.WriteProfileScript(exitProf.ID, fixtureFile(t, fx, "exit_no_recurse.js")); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetProfileScriptEnabled(exitProf.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	profileJS := fixtureFile(t, fx, "chain_profiles.js")
+	if err := mgr.WriteProfileScript(active.ID, profileJS); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetProfileScriptEnabled(active.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := mgr.RenderActive(mgr.Settings())
+	if err != nil {
+		t.Fatalf("RenderActive with livery.readProfile: %v", err)
+	}
+	var cfg map[string]any
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	proxies, _ := cfg["proxies"].([]any)
+	foundChain := false
+	for _, raw := range proxies {
+		m, _ := raw.(map[string]any)
+		if m["name"] == "Chain-US-Home" && m["dialer-proxy"] == "Transit" && m["server"] == "203.0.113.10" {
+			foundChain = true
+		}
+	}
+	if !foundChain {
+		t.Fatalf("expected chained proxy from Home Exit, got %+v", proxies)
+	}
+	if !hasNamedEntry(cfg["proxy-groups"], "name", "Chain-Group") {
+		t.Fatalf("expected Chain-Group in proxy-groups, got %+v", cfg["proxy-groups"])
+	}
+
+	// Non-string arg must not match a profile literally named "undefined".
+	undefProf, err := mgr.CreateBlank("undefined")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mgr.ProfilePath(undefProf), fx["exit.yaml"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Render with unsaved in-memory raw bytes and verify:
+	// 1. livery.profiles() marks the rendered profile active (not settings.ActiveProfileID).
+	// 2. livery.readProfile(prof.ID) sees the in-memory raw bytes instead of stale on-disk bytes.
+	// 3. livery.readProfile(undefined) returns null even though profile "undefined" exists.
+	unsavedRaw := []byte("proxies:\n  - name: UnsavedNode\n    type: socks5\n    server: 198.51.100.7\n    port: 1080\n")
+	checkScript := `
+function main(config, profileName) {
+  if (livery.readProfile(undefined) !== null) {
+    throw new Error("undefined matched a profile");
+  }
+  const activeMeta = livery.profiles().find((p) => p.active);
+  if (!activeMeta || activeMeta.name !== profileName) {
+    throw new Error("active profile mismatch: " + JSON.stringify(activeMeta));
+  }
+  const self = livery.readProfile(activeMeta.id);
+  if (!self || !self.proxies || self.proxies[0].name !== "UnsavedNode") {
+    throw new Error("expected unsaved in-memory raw profile");
+  }
+  return config;
+}
+`
+	on := true
+	if _, err := mgr.Render(undefProf, unsavedRaw, mgr.Settings(), RenderOptions{
+		ProfileEnabled: &on,
+		ProfileSource:  &checkScript,
+	}); err != nil {
+		t.Fatalf("Render with in-memory raw and non-active profile: %v", err)
 	}
 }

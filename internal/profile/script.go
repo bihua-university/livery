@@ -49,11 +49,26 @@ func (e *ScriptError) Unwrap() error { return e.Err }
 // ScriptLogFunc receives console.* messages emitted by extension scripts.
 type ScriptLogFunc func(level, msg string)
 
+// ScriptProfileMeta exposes read-only profile metadata to extension scripts via livery.profiles().
+type ScriptProfileMeta struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Active bool   `json:"active"`
+}
+
+// scriptHostAPI provides read-only access to managed profiles inside the moejs sandbox.
+type scriptHostAPI struct {
+	ListProfiles    func() []ScriptProfileMeta
+	ReadProfileJSON func(nameOrID string) (resolvedID string, jsonBytes []byte, found bool, err error)
+}
+
 type mihomoScripts struct {
 	GlobalSource  string
 	ProfileSource string
 	TimeoutMs     int
 	OnLog         ScriptLogFunc
+	API           scriptHostAPI
 }
 
 const scriptMemoryLimit = 64 << 20
@@ -72,7 +87,7 @@ func getLookupMainScript() (*moejs.Script, error) {
 	return lookupMainScript, lookupMainErr
 }
 
-func runMihomoScript(scope ScriptScope, profileID, profileName, source string, cfg map[string]any, timeoutMs int, onLog ScriptLogFunc) (map[string]any, error) {
+func runMihomoScript(scope ScriptScope, profileID, profileName, source string, cfg map[string]any, timeoutMs int, onLog ScriptLogFunc, api scriptHostAPI) (map[string]any, error) {
 	if strings.TrimSpace(source) == "" {
 		return cfg, nil
 	}
@@ -110,6 +125,9 @@ func runMihomoScript(scope ScriptScope, profileID, profileName, source string, c
 
 	rt := moejs.NewRuntime(moejs.Options{MemoryLimit: scriptMemoryLimit})
 	if err := installScriptConsole(rt, logPrefix, onLog); err != nil {
+		return nil, wrapErr(err)
+	}
+	if err := installScriptLiveryAPI(rt, api); err != nil {
 		return nil, wrapErr(err)
 	}
 
@@ -175,6 +193,55 @@ func installScriptConsole(rt *moejs.Runtime, prefix string, onLog ScriptLogFunc)
 		"warn":  logFn("warning"),
 		"error": logFn("error"),
 		"debug": logFn("debug"),
+	})
+}
+
+func installScriptLiveryAPI(rt *moejs.Runtime, api scriptHostAPI) error {
+	cacheByID := make(map[string][]byte)
+	aliasToID := make(map[string]string)
+	profilesFn := moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+		if api.ListProfiles == nil {
+			return rt.ParseJSON([]byte("[]"))
+		}
+		list := api.ListProfiles()
+		if list == nil {
+			list = []ScriptProfileMeta{}
+		}
+		raw, err := json.Marshal(list)
+		if err != nil {
+			return moejs.Undefined(), fmt.Errorf("encode profiles metadata: %w", err)
+		}
+		return rt.ParseJSON(raw)
+	})
+	readProfileFn := moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if api.ReadProfileJSON == nil || len(args) == 0 || !args[0].IsString() {
+			return moejs.Null(), nil
+		}
+		key := args[0].String()
+		if strings.TrimSpace(key) == "" {
+			return moejs.Null(), nil
+		}
+		if resolvedID, ok := aliasToID[key]; ok {
+			if cached, ok := cacheByID[resolvedID]; ok {
+				return rt.ParseJSON(cached)
+			}
+		}
+		resolvedID, raw, found, err := api.ReadProfileJSON(key)
+		if err != nil {
+			return moejs.Undefined(), fmt.Errorf("readProfile(%q): %w", key, err)
+		}
+		if !found || len(raw) == 0 {
+			return moejs.Null(), nil
+		}
+		if resolvedID != "" {
+			cacheByID[resolvedID] = raw
+			aliasToID[key] = resolvedID
+		}
+		return rt.ParseJSON(raw)
+	})
+	return rt.SetGlobal("livery", map[string]any{
+		"profiles":    profilesFn,
+		"readProfile": readProfileFn,
 	})
 }
 

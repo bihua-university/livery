@@ -1,0 +1,87 @@
+Fixtures for TestMihomoScriptLiveryProfileAPI.
+
+-- entry.yaml --
+proxies:
+  - name: "HK-Entry"
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+proxy-groups:
+  - name: "Transit"
+    type: select
+    proxies:
+      - "HK-Entry"
+rules:
+  - MATCH,Transit
+
+-- exit.yaml --
+proxies:
+  - name: "US-Home"
+    type: socks5
+    server: 203.0.113.10
+    port: 1080
+    username: alice
+    password: secret
+
+-- exit_no_recurse.js --
+function main() {
+  throw new Error("must not recurse");
+}
+
+-- chain_profiles.js --
+function main(config, profileName) {
+  const list = livery.profiles();
+  if (!Array.isArray(list) || list.length < 2) {
+    throw new Error("expected at least 2 profiles");
+  }
+  const activeMeta = list.find((p) => p.active);
+  if (!activeMeta || activeMeta.name !== profileName) {
+    throw new Error("active profile metadata mismatch");
+  }
+  const exitMeta = list.find((p) => p.name === "Home Exit");
+  if (!exitMeta) {
+    throw new Error("expected Home Exit metadata");
+  }
+  if (livery.readProfile("does-not-exist") !== null) {
+    throw new Error("expected null for missing profile");
+  }
+  if (livery.readProfile("") !== null) {
+    throw new Error("expected null for empty profile key");
+  }
+  if (
+    livery.readProfile() !== null ||
+    livery.readProfile(undefined) !== null ||
+    livery.readProfile(null) !== null ||
+    livery.readProfile(123) !== null ||
+    livery.readProfile({}) !== null
+  ) {
+    throw new Error("expected null for non-string arguments");
+  }
+
+  // First read by name and mutate the returned object.
+  const first = livery.readProfile("Home Exit");
+  if (!first || !Array.isArray(first.proxies) || first.proxies.length !== 1) {
+    throw new Error("expected Home Exit proxy");
+  }
+  first.proxies[0].name = "MUTATED";
+
+  // Second read by ID must still see the untouched original name (fresh clone per call).
+  const second = livery.readProfile(exitMeta.id);
+  if (!second || second.proxies[0].name !== "US-Home") {
+    throw new Error("readProfile returned mutated cached object");
+  }
+
+  config.proxies = config.proxies || [];
+  config.proxies.push({
+    ...second.proxies[0],
+    name: "Chain-US-Home",
+    "dialer-proxy": "Transit",
+  });
+  config["proxy-groups"] = config["proxy-groups"] || [];
+  config["proxy-groups"].push({
+    name: "Chain-Group",
+    type: "select",
+    proxies: ["Chain-US-Home"],
+  });
+  return config;
+}

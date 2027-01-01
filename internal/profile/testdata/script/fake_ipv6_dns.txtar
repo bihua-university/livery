@@ -1,0 +1,14 @@
+Fixtures for TestMihomoExtensionScriptFakeIPv6CarvedFromTUNExcludes.
+
+-- global.js --
+function main(config) {
+  config.dns = {
+    enable: true,
+    ipv6: true,
+    "enhanced-mode": "fake-ip",
+    "fake-ip-range": "198.18.0.1/16",
+    "fake-ip-range6": "fdfe:dcba:9876::1/64",
+    nameserver: ["https://223.5.5.5/dns-query"],
+  };
+  return config;
+}

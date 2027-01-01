@@ -19,7 +19,7 @@ func CompileMihomo(raw []byte, prof model.Profile, settings model.AppSettings) (
 	return compileMihomo(raw, prof, settings, model.ExitProbe{}, mihomoScripts{})
 }
 
-func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe, scripts mihomoScripts) ([]byte, error) {
+func parseRawProfileConfig(raw []byte) (map[string]any, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("empty profile")
@@ -42,6 +42,14 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 		if cfg == nil {
 			cfg = map[string]any{}
 		}
+	}
+	return cfg, nil
+}
+
+func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, probe model.ExitProbe, scripts mihomoScripts) ([]byte, error) {
+	cfg, err := parseRawProfileConfig(raw)
+	if err != nil {
+		return nil, err
 	}
 
 	// 1. Optional profile-level JSON/YAML merge patch.
@@ -197,7 +205,7 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 	ranScript := false
 	if strings.TrimSpace(scripts.GlobalSource) != "" {
 		var err error
-		cfg, err = runMihomoScript(ScriptScopeGlobal, prof.ID, prof.Name, scripts.GlobalSource, cfg, scripts.TimeoutMs, scripts.OnLog)
+		cfg, err = runMihomoScript(ScriptScopeGlobal, prof.ID, prof.Name, scripts.GlobalSource, cfg, scripts.TimeoutMs, scripts.OnLog, scripts.API)
 		if err != nil {
 			return nil, err
 		}
@@ -205,7 +213,7 @@ func compileMihomo(raw []byte, prof model.Profile, settings model.AppSettings, p
 	}
 	if strings.TrimSpace(scripts.ProfileSource) != "" {
 		var err error
-		cfg, err = runMihomoScript(ScriptScopeProfile, prof.ID, prof.Name, scripts.ProfileSource, cfg, scripts.TimeoutMs, scripts.OnLog)
+		cfg, err = runMihomoScript(ScriptScopeProfile, prof.ID, prof.Name, scripts.ProfileSource, cfg, scripts.TimeoutMs, scripts.OnLog, scripts.API)
 		if err != nil {
 			return nil, err
 		}
