@@ -111,6 +111,7 @@ func TestEveryPageShowsAndFollowsTheApp(t *testing.T) {
 		{"连接", "实时连接"},
 		{"规则", "分流规则"},
 		{"日志", "运行日志"},
+		{"诊断", "网络诊断"},
 		{"设置", "系统设置"},
 		{"概览", "概览仪表盘"},
 	}
@@ -151,7 +152,7 @@ func TestEveryPageShowsAndFollowsTheApp(t *testing.T) {
 		a.SettingsData.UIFontSize = 16
 	})
 	tester.Advance(300 * time.Millisecond)
-	for _, nav := range []string{"Proxies", "Map", "Profiles", "Connections", "Rules", "Logs", "Settings", "Overview"} {
+	for _, nav := range []string{"Proxies", "Map", "Profiles", "Connections", "Rules", "Logs", "Diagnose", "Settings", "Overview"} {
 		if err := tester.Click(nav); err != nil {
 			t.Fatalf("Click(%s): %v", nav, err)
 		}

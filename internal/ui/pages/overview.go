@@ -98,6 +98,10 @@ func overviewAlerts(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					components.ActionButton(p, ts, icons.Logs, a.Tr("查看日志", "Logs")).OnClick(a.Act(func() {
 						a.SetActivePage(app.PageLogs)
 					}))
+					components.ActionButton(p, ts, icons.Stethoscope, a.Tr("网络诊断", "Diagnose")).Key("ov-diagnose").OnClick(a.Act(func() {
+						a.SetActivePage(app.PageDiagnose)
+						a.StartDiagnosis()
+					}))
 				},
 			)
 		}

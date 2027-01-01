@@ -157,6 +157,8 @@ func shell(a *app.App, p theme.Palette, ts theme.TypeScale) {
 						pages.Rules(a, p, ts)
 					case app.PageLogs:
 						pages.Logs(a, p, ts)
+					case app.PageDiagnose:
+						pages.Diagnose(a, p, ts)
 					case app.PageSettings:
 						pages.Settings(a, p, ts)
 					}
@@ -199,6 +201,7 @@ func buildSidebar(a *app.App, p theme.Palette, ts theme.TypeScale, bar ui.Reader
 			{ID: app.PageConnections, Icon: icons.Connections, Label: a.Tr("连接", "Connections"), Badge: count(func() int { return len(a.Conns) })},
 			{ID: app.PageRules, Icon: icons.Rules, Label: a.Tr("规则", "Rules")},
 			{ID: app.PageLogs, Icon: icons.Logs, Label: a.Tr("日志", "Logs")},
+			{ID: app.PageDiagnose, Icon: icons.Stethoscope, Label: a.Tr("诊断", "Diagnose")},
 			{ID: app.PageSettings, Icon: icons.Settings, Label: a.Tr("设置", "Settings")},
 		}
 		components.SlidingNav(p, ts, navItems, components.Live(a, func() string { return a.Page }), func(id string) {
@@ -348,6 +351,8 @@ func pageTitle(a *app.App) string {
 		return a.Tr("分流规则", "Rules")
 	case app.PageLogs:
 		return a.Tr("运行日志", "Logs")
+	case app.PageDiagnose:
+		return a.Tr("网络诊断", "Network Diagnosis")
 	case app.PageSettings:
 		return a.Tr("系统设置", "Settings")
 	default:

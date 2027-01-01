@@ -40,6 +40,7 @@ const (
 	PageConnections = "connections"
 	PageRules       = "rules"
 	PageLogs        = "logs"
+	PageDiagnose    = "diagnose"
 	PageSettings    = "settings"
 )
 
@@ -81,6 +82,7 @@ type App struct {
 	ChartSlopes    []float32
 
 	exitMapState
+	diagState
 
 	ShowQualityModal bool
 	QualityReport    diagnostics.Report
@@ -1703,6 +1705,7 @@ func (a *App) Shutdown() {
 	a.shuttingDown.Store(true)
 	a.shutdownOnce.Do(func() {
 		a.cancelActiveDownloads()
+		a.cancelDiagnosis()
 		a.WakeProxyGuard()
 		a.stopStreams()
 

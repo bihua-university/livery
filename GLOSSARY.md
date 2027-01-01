@@ -43,3 +43,11 @@ _Avoid_: Geo source, Core mirror
 **Host-Local State**:
 Persisted preferences tied to a specific machine, OS registration, or local filesystem path—such as launch at login, Core Service readiness, and custom local paths—that are reconciled against the current host on startup.
 _Avoid_: Machine cache, Portable config
+
+**Network Diagnosis**:
+The one-click, read-only troubleshooting run on the Diagnose page that checks this device's network and the client itself (core, controller, mixed port, system proxy, DNS, TUN, subscription) and exports a redacted report.
+_Avoid_: Egress check, quality check (those measure the selected node's exit)
+
+**Egress Quality Check**:
+The Overview's check of the selected node's exit IP, its risk score and the reachability of well-known services through the proxy.
+_Avoid_: Diagnosis, network check
