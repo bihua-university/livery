@@ -3,6 +3,7 @@ package pages
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,10 +12,18 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/app"
+	"github.com/bihua-university/livery/internal/geo"
 	"github.com/bihua-university/livery/internal/icons"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/theme"
 	"github.com/bihua-university/livery/internal/ui/components"
+)
+
+// Borderless tonal washes shared by canvas list pages (Proxies and Profiles) so selected
+// and hovered rows sit softly on the page canvas without framed card borders.
+var (
+	canvasRowSelected = s.LightDark(s.RGBA(13, 13, 13, 0.055), s.RGBA(255, 255, 255, 0.075))
+	canvasRowHover    = s.LightDark(s.RGBA(13, 13, 13, 0.032), s.RGBA(255, 255, 255, 0.042))
 )
 
 // proxiesShown is what the proxies page shows under its toolbar.
@@ -26,7 +35,8 @@ const (
 	proxiesGroups
 )
 
-// Proxies renders the proxy toolbar and two-column accordion proxy group cards.
+// Proxies renders the proxy toolbar and a single-column stack of collapsible proxy group
+// sections with cardless canvas rows and a quiet lifted surface for the active node.
 func Proxies(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	// The first group starts open while none is.
 	ui.Watch(live(a, func() string {
@@ -87,7 +97,7 @@ func proxiesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		search, commitSearch := components.Field(a, &a.ProxySearch)
 		ui.SearchField(search).OnChange(commitSearch).
 			Placeholder(a.Tr("搜索分组、节点或协议...", "Search groups or nodes...")).
-			Key("proxy-search").Style(s.Width(220))
+			Key("proxy-search").Style(s.Width(220), s.Height(30))
 
 		sort, commitSort := components.Field(a, &a.ProxySort)
 		components.Segmented(p, ts, sort, []string{a.Tr("默认", "Default"), a.Tr("延迟", "Latency"), a.Tr("名称", "Name")}).
@@ -112,14 +122,29 @@ func proxiesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				}
 				return true
 			}
-			components.ActionButton(p, ts, icons.Layers, live(a, func() string {
-				if allExpanded() {
-					return a.Tr("全部折叠", "Collapse All")
-				}
-				return a.Tr("全部展开", "Expand All")
-			})).OnClick(a.Act(func() { a.SetAllGroupsExpanded(!allExpanded()) }))
+			ui.ButtonBase().Style(
+				s.Height(30),
+				s.Padding(0, 10),
+				s.Gap(6),
+				s.Radius(theme.RadiusLG),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(canvasRowHover)),
+			).OnClick(a.Act(func() { a.SetAllGroupsExpanded(!allExpanded()) })).Children(func() {
+				ui.Icon(icons.Layers).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
+				ui.Text(live(a, func() string {
+					if allExpanded() {
+						return a.Tr("全部折叠", "Collapse All")
+					}
+					return a.Tr("全部展开", "Expand All")
+				})).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
+			})
 
-			components.IconActionButton(p, icons.Refresh, a.Tr("刷新列表", "Refresh")).OnClick(func() {
+			ui.ButtonBase().Style(
+				s.Width(30), s.Height(30),
+				s.Radius(theme.RadiusLG),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(canvasRowHover)),
+			).Label(a.Tr("刷新列表", "Refresh")).Tooltip(a.Tr("刷新列表", "Refresh")).OnClick(func() {
 				go func() {
 					if groups, nodes, _, err := a.APIClient().GetProxies(context.Background()); err == nil {
 						a.UpdateUI(func() {
@@ -128,6 +153,8 @@ func proxiesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale) {
 						})
 					}
 				}()
+			}).Children(func() {
+				ui.Icon(icons.Refresh).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
 			})
 		})
 	})
@@ -159,43 +186,20 @@ func visibleGroups(a *app.App) []groupEntry {
 
 func proxyGroups(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	visible := ui.NewMemoFunc(live(a, func() []groupEntry { return visibleGroups(a) }), slices.Equal)
-	column := func(parity int) func() []groupEntry {
-		return func() []groupEntry {
-			var out []groupEntry
-			for i, e := range visible.Get() {
-				if i%2 == parity {
-					out = append(out, e)
-				}
-			}
-			return out
-		}
-	}
 	st := newProxyStyles(p, ts)
-	card := func(e groupEntry) { proxyGroupAccordionCard(a, p, ts, st, e) }
+	section := func(e groupEntry) { proxyGroupSection(a, p, ts, st, e) }
 	key := func(e groupEntry) string { return e.name }
 
 	ui.ScrollView().Key("proxy-groups-scroll").TrackScroll(a.ProxiesScrolled).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-		ui.DynamicOn(func() int { return min(len(visible.Get()), 2) }, func(n int) {
-			switch n {
-			case 0:
-				ui.Box().Style(s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Text(a.Tr("没有匹配的代理分组或节点", "No matching proxy groups or nodes")).
-						Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
-				})
-			case 1:
-				ui.For(visible, key, card)
-			default:
-				// Split visible groups across two independent vertical columns so expanding
-				// a group in one column never leaves whitespace beside it in the same row.
-				ui.Row().Style(s.Gap(12), s.Align(s.Start)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(10)).Children(func() {
-						ui.For(column(0), key, card)
-					})
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(10)).Children(func() {
-						ui.For(column(1), key, card)
-					})
-				})
-			}
+		ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
+			ui.Box().Style(s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text(a.Tr("没有匹配的代理分组或节点", "No matching proxy groups or nodes")).
+					Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
+			})
+		}, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(0, 0, 12, 0)).Children(func() {
+				ui.For(visible, key, section)
+			})
 		})
 	})
 }
@@ -210,90 +214,83 @@ var groupPanelMotion = s.Of(
 // chevronMotion turns a group's chevron as it opens and closes.
 var chevronMotion = ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}, Pose: true})
 
-// proxyStyles holds pre-built style bundles shared across all proxy group cards and node tiles.
+// proxyStyles holds pre-built style bundles shared across all proxy group sections and node rows.
 type proxyStyles struct {
-	card           s.Attr
-	header         s.Attr
-	roundBtn       s.Attr
-	chevronWrap    s.Attr
-	tileBase       s.Attr
-	tileSelected   s.Attr
-	tileSelectedRO s.Attr
-	tileSelectable s.Attr
-	checkBadge     s.Attr
-	latBtn         s.Attr
-	zapBtn         s.Attr
-	latMono        s.Attr
+	header        s.Attr
+	ghostBtn      s.Attr
+	chevronWrap   s.Attr
+	rowBase       s.Attr
+	rowSelected   s.Attr
+	rowSelectedRO s.Attr
+	rowSelectable s.Attr
+	avatarFlag    s.Attr
+	avatarBadge   s.Attr
+	dotActive     s.Attr
+	latBtn        s.Attr
+	zapBtn        s.Attr
+	latMono       s.Attr
 }
 
 func newProxyStyles(p theme.Palette, ts theme.TypeScale) proxyStyles {
-	tileBase := s.Of(
-		s.Direction(s.Vertical),
-		s.Padding(10, 12),
-		s.Gap(10),
-		s.Radius(theme.RadiusLG),
-		s.BorderWidth(1),
-		s.BorderColor(p.Border),
-		s.Background(p.Surface),
+	rowBase := s.Of(
+		s.Width(s.Fill),
+		s.Padding(9, 12),
+		s.Gap(12),
+		s.Justify(s.Start),
+		s.Radius(theme.RadiusXL),
 	)
-	tileSelectedRO := s.Of(tileBase, s.Background(p.CardSelected), s.BorderColor(p.BorderHover))
+	rowSelectedRO := s.Of(rowBase, s.Background(canvasRowSelected))
+	avatarSlot := s.Of(s.Width(26), s.Height(26), s.NoShrink(true), s.Radius(theme.RadiusFull))
 	return proxyStyles{
-		card: s.Of(
-			s.Width(s.Fill),
-			s.Background(p.Card),
-			s.BorderWidth(1),
-			s.BorderColor(p.CardBorder),
-			s.Radius(theme.RadiusXL),
-			s.Overflow(s.Clip),
-		),
 		header: s.Of(
 			s.Width(s.Fill),
-			s.Padding(10, 12),
-			s.Gap(10),
+			s.Padding(7, 12),
+			s.Gap(12),
 			s.Justify(s.Start),
+			s.Radius(theme.RadiusLG),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(p.Hover)),
+		),
+		ghostBtn: s.Of(
+			s.Width(26), s.Height(26),
+			s.NoShrink(true),
+			s.Radius(theme.RadiusMD),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(p.SurfaceHover)),
 		),
-		roundBtn: s.Of(
-			s.Width(26), s.Height(26),
-			s.Radius(theme.RadiusFull),
-			s.Background(p.Surface),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(p.Hover)),
-		),
 		chevronWrap: s.Of(
-			s.Width(26), s.Height(26),
-			s.Radius(theme.RadiusFull),
-			s.Background(p.Surface),
+			s.Width(26), s.Height(18),
+			s.NoShrink(true),
 			s.Align(s.Center), s.Justify(s.Center),
 		),
-		tileBase:       tileBase,
-		tileSelectedRO: tileSelectedRO,
-		tileSelected:   s.Of(tileSelectedRO, s.Cursor(s.CursorPointer)),
-		tileSelectable: s.Of(tileBase, s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)), s.Cursor(s.CursorPointer)),
-		checkBadge: s.Of(
-			s.Width(18), s.Height(18),
-			s.Radius(theme.RadiusFull),
-			s.Background(p.Accent),
-			s.Align(s.Center), s.Justify(s.Center),
-		),
+		rowBase:       rowBase,
+		rowSelectedRO: rowSelectedRO,
+		rowSelected:   s.Of(rowSelectedRO, s.Cursor(s.CursorPointer)),
+		rowSelectable: s.Of(rowBase, s.Hover(s.Background(canvasRowHover)), s.Cursor(s.CursorPointer)),
+		avatarFlag:    avatarSlot,
+		avatarBadge:   s.Of(avatarSlot, s.Background(p.SurfaceHover), s.Align(s.Center), s.Justify(s.Center)),
+		dotActive:     s.Of(s.Width(6), s.Height(6), s.NoShrink(true), s.Radius(theme.RadiusFull), s.Background(p.Accent)),
 		latBtn: s.Of(
-			s.Padding(1, 4),
+			s.NoShrink(true),
+			s.MinWidth(56),
+			s.Justify(s.End),
+			s.Padding(3, 4),
 			s.Radius(theme.RadiusSM),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(p.Hover)),
+			s.Hover(s.Background(p.SurfaceHover)),
 		),
 		zapBtn: s.Of(
-			s.Width(20), s.Height(20),
+			s.Width(26), s.Height(24),
+			s.NoShrink(true),
 			s.Radius(theme.RadiusSM),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(p.Hover)),
+			s.Hover(s.Background(p.SurfaceHover)),
 		),
-		latMono: s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.SingleLine(true)),
+		latMono: s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.SingleLine(true)),
 	}
 }
 
-func proxyGroupAccordionCard(a *app.App, p theme.Palette, ts theme.TypeScale, st proxyStyles, e groupEntry) {
+func proxyGroupSection(a *app.App, p theme.Palette, ts theme.TypeScale, st proxyStyles, e groupEntry) {
 	gName := e.name
 	group := func() model.ProxyGroup {
 		for _, g := range a.Groups {
@@ -305,28 +302,54 @@ func proxyGroupAccordionCard(a *app.App, p theme.Palette, ts theme.TypeScale, st
 	}
 	expanded := live(a, func() bool { return a.IsGroupExpanded(gName) || proxyQuery(a) != "" })
 
-	ui.Column().Key("grp-card-" + gName).Style(st.card).Children(func() {
-		// Card header row: entire strip highlights on hover and toggles expand/collapse.
+	ui.Column().Key("grp-card-" + gName).Style(s.Width(s.Fill)).Children(func() {
+		// Collapsible section heading on the page canvas; entire strip highlights on hover.
 		ui.ButtonBase().Key("grp-toggle-" + gName).Style(st.header).Label(gName).OnClick(a.Act(func() {
 			a.SelectedGroup = gName
 			a.ToggleGroupExpanded(gName)
 		})).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(gName).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
+			ui.Box().Style(st.chevronWrap).Children(func() {
+				ui.Icon(icons.ChevronDown).Style(
+					s.FontSize(14),
+					s.TextColor(p.ForegroundSubtle),
+					s.Rotate(func() float32 {
+						if expanded() {
+							return 0
+						}
+						return -90
+					}),
+					chevronMotion,
+				)
+			})
+
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+				ui.Text(gName).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.NoShrink(true), s.SingleLine(true))
+
+				ui.Text(live(a, func() string { return fmt.Sprintf("%d", len(group().All)) })).
+					Style(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtlest), s.NoShrink(true), s.SingleLine(true))
+
 				ui.Text(live(a, func() string {
 					g := group()
 					switch {
 					case g.Fixed != "":
-						return a.Tr("已固定 · ", "Pinned · ") + g.Fixed
+						return a.Tr("已固定 · ", "Pinned · ") + geo.TrimFlag(g.Fixed)
 					case g.Now != "":
-						return g.Now
+						return geo.TrimFlag(g.Now)
 					}
-					return g.Type
-				})).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+					return ""
+				})).Style(
+					s.FontSize(ts.SM),
+					s.TextColor(p.ForegroundSubtle),
+					s.When(live(a, func() bool { return group().Fixed != "" }), s.TextColor(p.IconBlue)),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Padding(0, 0, 0, 4),
+					s.SingleLine(true),
+				)
 			})
 
 			ui.Show(live(a, func() bool { return group().Fixed != "" }), func() {
-				ui.ButtonBase().Key("grp-unfix-" + gName).Style(st.roundBtn).
+				ui.ButtonBase().Key("grp-unfix-" + gName).Style(st.ghostBtn).
 					Label(a.Tr("取消固定 ", "Unpin ") + gName).
 					Tooltip(a.Tr("取消固定，恢复自动", "Unpin and resume auto")).
 					OnClick(a.Act(func() { a.UnfixProxy(gName) })).
@@ -336,7 +359,7 @@ func proxyGroupAccordionCard(a *app.App, p theme.Palette, ts theme.TypeScale, st
 			})
 
 			ui.Show(expanded, func() {
-				ui.ButtonBase().Key("grp-test-" + gName).Style(st.roundBtn).
+				ui.ButtonBase().Key("grp-test-" + gName).Style(st.ghostBtn).
 					Label(a.Tr("组测速", "Test Group") + " " + gName).
 					Tooltip(a.Tr("组测速", "Test Group")).
 					OnClick(a.Act(func() { a.TestGroupDelay(gName) })).
@@ -345,21 +368,7 @@ func proxyGroupAccordionCard(a *app.App, p theme.Palette, ts theme.TypeScale, st
 					})
 			}, func() {
 				ui.Text(live(a, func() string { return group().Type })).
-					Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtlest), s.Padding(0, 4), s.SingleLine(true))
-			})
-
-			ui.Box().Style(st.chevronWrap).Children(func() {
-				ui.Icon(icons.ChevronDown).Style(
-					s.FontSize(14),
-					s.TextColor(p.ForegroundSubtle),
-					s.Rotate(func() float32 {
-						if expanded() {
-							return 180
-						}
-						return 0
-					}),
-					chevronMotion,
-				)
+					Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtlest), s.NoShrink(true), s.Padding(0, 4), s.SingleLine(true))
 			})
 		})
 
@@ -367,7 +376,8 @@ func proxyGroupAccordionCard(a *app.App, p theme.Palette, ts theme.TypeScale, st
 			ui.Column().Key("grp-body-"+gName).Style(
 				s.NoShrink(true),
 				s.Width(s.Fill),
-				s.Padding(2, 12, 12, 12),
+				s.Padding(4, 0, 18, 0),
+				s.Gap(2),
 				groupPanelMotion,
 			).Children(func() {
 				tiles := live(a, func() []nodeTile { return groupTiles(a, group(), e.groupMatches) })
@@ -377,10 +387,8 @@ func proxyGroupAccordionCard(a *app.App, p theme.Palette, ts theme.TypeScale, st
 							Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
 					})
 				}, func() {
-					ui.Box().Style(s.Columns(s.Repeat(2, s.Fr(1))), s.Gap(8)).Children(func() {
-						ui.For(tiles, func(t nodeTile) string { return t.node.Name }, func(t nodeTile) {
-							proxyNodeTile(a, p, ts, st, gName, t)
-						})
+					ui.For(tiles, func(t nodeTile) string { return t.node.Name }, func(t nodeTile) {
+						proxyNodeRow(a, p, ts, st, gName, t)
 					})
 				})
 			})
@@ -388,7 +396,7 @@ func proxyGroupAccordionCard(a *app.App, p theme.Palette, ts theme.TypeScale, st
 	})
 }
 
-// nodeTile is what a node's tile in a group shows.
+// nodeTile is what a node's row in a group shows.
 type nodeTile struct {
 	node       model.ProxyNode
 	selected   bool
@@ -461,62 +469,107 @@ func filteredSortedNodes(a *app.App, g model.ProxyGroup, q string, includeAllOnG
 	return out
 }
 
-func proxyNodeTile(a *app.App, p theme.Palette, ts theme.TypeScale, st proxyStyles, groupName string, t nodeTile) {
+func proxyNodeRow(a *app.App, p theme.Palette, ts theme.TypeScale, st proxyStyles, groupName string, t nodeTile) {
 	node := t.node
-	// The tile centers its name and latency.
-	look := st.tileBase
+	look := st.rowBase
 	switch {
 	case t.selected && t.selectable:
-		look = st.tileSelected
+		look = st.rowSelected
 	case t.selected:
-		look = st.tileSelectedRO
+		look = st.rowSelectedRO
 	case t.selectable:
-		look = st.tileSelectable
+		look = st.rowSelectable
 	}
-	tile := ui.ButtonBase().Key("node-" + groupName + "-" + node.Name).Style(look).Label(node.Name)
+	row := ui.ButtonBase().Key("node-" + groupName + "-" + node.Name).Style(look).Label(node.Name)
 	if t.selectable {
 		gName, nName := groupName, node.Name
-		tile.OnClick(a.Act(func() { a.SelectProxy(gName, nName) }))
+		row.OnClick(a.Act(func() { a.SelectProxy(gName, nName) }))
 	}
 
-	tile.Children(func() {
-		ui.Row().Style(s.Gap(6)).Children(func() {
-			ui.Text(node.Name).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
-			if t.selected {
-				ui.Box().Style(st.checkBadge).Children(func() {
-					ui.Icon(icons.Check).Style(s.FontSize(11), s.TextColor(p.AccentForeground))
-				})
-			}
-		})
+	nameWeight := s.Medium
+	if t.selected {
+		nameWeight = s.Semibold
+	}
 
-		ui.Row().Style(s.Gap(6)).Children(func() {
+	row.Children(func() {
+		proxyNodeAvatar(p, st, node)
+
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Row().Style(s.Gap(7), s.MinWidth(0)).Children(func() {
+				ui.Text(geo.TrimFlag(node.Name)).Style(
+					s.FontSize(ts.Caption),
+					s.FontWeight(nameWeight),
+					s.TextColor(p.Foreground),
+					s.Shrink(1),
+					s.MinWidth(0),
+					s.SingleLine(true),
+				)
+				if t.selected {
+					ui.Box().Style(st.dotActive)
+				}
+			})
+
 			proto := node.Type
 			if node.UDP {
 				proto += " · UDP"
 			}
-			ui.Text(proto).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.Grow(1), s.SingleLine(true))
+			ui.Text(proto).Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+		})
 
-			nName := node.Name
-			if node.Testing || node.Delay >= 0 {
-				ui.ButtonBase().Key("node-lat-" + groupName + "-" + nName).Style(st.latBtn).
-					Label(a.Tr("点击测速 ", "Test ") + nName).
-					Tooltip(a.Tr("点击测速", "Click to test latency")).
-					OnClick(a.Act(func() { a.TestNodeDelay(nName) })).
-					Children(func() {
-						ui.Text(components.FormatLatency(node.Delay, node.Testing, a.Tr("超时", "Timeout"))).Style(
-							st.latMono, s.TextColor(components.LatencyTextColor(p, node.Delay, node.Testing)),
-						)
-					})
-			} else {
+		nName := node.Name
+		if node.Testing || node.Delay >= 0 {
+			ui.ButtonBase().Key("node-lat-" + groupName + "-" + nName).Style(st.latBtn).
+				Label(a.Tr("点击测速 ", "Test ") + nName).
+				Tooltip(a.Tr("点击测速", "Click to test latency")).
+				OnClick(a.Act(func() { a.TestNodeDelay(nName) })).
+				Children(func() {
+					ui.Text(components.FormatLatency(node.Delay, node.Testing, a.Tr("超时", "Timeout"))).Style(
+						st.latMono, s.TextColor(components.LatencyTextColor(p, node.Delay, node.Testing)),
+					)
+				})
+		} else {
+			ui.Row().Style(s.MinWidth(56), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 				ui.ButtonBase().Key("node-zap-" + groupName + "-" + nName).Style(st.zapBtn).
 					Label(a.Tr("点击测速 ", "Test ") + nName).
 					Tooltip(a.Tr("点击测速", "Click to test latency")).
 					OnClick(a.Act(func() { a.TestNodeDelay(nName) })).
 					Children(func() {
-						ui.Icon(icons.Zap).Style(s.FontSize(12), s.TextColor(p.IconBlue))
+						ui.Icon(icons.Zap).Style(s.FontSize(12), s.TextColor(p.ForegroundSubtle))
 					})
-			}
-		})
+			})
+		}
+	})
+}
+
+// proxyNodeAvatar renders the node's circular country flag when one is inferred from its name,
+// or a subtle neutral circular icon badge for groups and non-geographic outbounds.
+func proxyNodeAvatar(p theme.Palette, st proxyStyles, node model.ProxyNode) {
+	if place, ok := geo.Infer(node.Name); ok {
+		if flag := icons.Flag(place.Country); flag != nil {
+			fg := p.Foreground
+			ui.Box().Style(st.avatarFlag).Draw(func(pt *ui.Painter, r ui.Rect) {
+				rad := r.W / 2
+				pt.Image(flag, r, ui.Contain)
+				pt.Border(r, pt.Theme().Resolve(fg).Alpha(0.12), 0.75, rad)
+			})
+			return
+		}
+	}
+	icon := icons.Proxies
+	switch {
+	case strings.EqualFold(node.Type, "Selector"),
+		strings.EqualFold(node.Type, "URLTest"),
+		strings.EqualFold(node.Type, "Fallback"),
+		strings.EqualFold(node.Type, "LoadBalance"),
+		strings.EqualFold(node.Type, "Relay"):
+		icon = icons.Layers
+	case strings.EqualFold(node.Type, "Direct"):
+		icon = icons.ArrowUp
+	case strings.EqualFold(node.Type, "Reject"), strings.EqualFold(node.Type, "RejectDrop"):
+		icon = icons.Shield
+	}
+	ui.Box().Style(st.avatarBadge).Children(func() {
+		ui.Icon(icon).Style(s.FontSize(13), s.TextColor(p.ForegroundSubtle))
 	})
 }
 
