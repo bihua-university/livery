@@ -66,19 +66,16 @@ func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			s.Overflow(s.Clip),
 		).Children(func() {
 			ui.Row().Style(
-				s.Padding(10, 14),
+				s.Padding(12, 14, 6, 14),
 				s.Gap(8),
-				s.Background(p.PopoverHead),
-				s.BorderWidth(0, 0, 1, 0),
-				s.BorderColor(p.Border),
 			).Children(func() {
-				ui.Text(a.Tr("生效路由规则", "Active Routing Rules")).Style(s.FontSize(ts.SM), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1))
+				ui.Text(a.Tr("生效路由规则", "Active Routing Rules")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
 				ui.Show(live(a, func() bool { return a.RulesLoading && a.IsRulesLoaded() }), func() {
 					ui.Spinner().Style(s.FontSize(13), s.TextColor(p.Primary)).Label(a.Tr("正在刷新规则", "Refreshing rules"))
 				})
 				ui.Show(live(a, a.IsRulesLoaded), func() {
 					ui.Text(func() string { return fmt.Sprintf("%d %s", len(filtered.Get()), a.Tr("条", "rules")) }).
-						Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle))
+						Style(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle))
 				})
 			})
 			ui.DynamicOn(live(a, func() rulesShown {
@@ -125,38 +122,66 @@ func rulesList(a *app.App, p theme.Palette, ts theme.TypeScale, filtered *ui.Mem
 	}
 	key := func(r ruleRow) string { return r.key }
 	mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
+	rowStyle := s.Of(s.Padding(7, 14), s.Gap(10), s.Hover(s.Background(p.SurfaceHover)))
 	ui.List(rows, key, func(row ruleRow, _ ui.ListRow) {
 		r := row.rule
-		ui.Row().Style(s.Padding(7, 14), s.Gap(10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Border)).Children(func() {
+		ui.Row().Style(rowStyle).Children(func() {
 			components.TagChip(p, ts, r.Type).Style(s.NoShrink(true))
 			ui.Text(r.Payload).Style(mono, s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0))
-			outColor := p.IconBlue
-			if strings.EqualFold(r.Proxy, "direct") {
-				outColor = p.Success
-			} else if strings.EqualFold(r.Proxy, "reject") || strings.EqualFold(r.Proxy, "block") {
-				outColor = p.Destructive
-			}
-			ui.Text(r.Proxy).Style(mono, s.FontWeight(s.Medium), s.TextColor(outColor))
+			ui.Text(r.Proxy).Style(mono, s.FontWeight(s.Medium), s.TextColor(ruleOutboundColor(p, r.Proxy)))
 		})
-	}).Key("rules-list").Style(s.Grow(1))
+	}).Key("rules-list").Style(s.Grow(1), s.Padding(2, 0, 6, 0))
+}
+
+func ruleOutboundColor(p theme.Palette, outbound string) s.Color {
+	switch {
+	case strings.EqualFold(outbound, "direct"):
+		return p.Success
+	case strings.EqualFold(outbound, "reject"), strings.EqualFold(outbound, "block"):
+		return p.Destructive
+	default:
+		return p.IconBlue
+	}
 }
 
 func customRulesCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
-	components.Card(p, func() {
-		components.SectionHeader(p, ts, a.Tr("自定义覆写规则", "Custom Override Rules"), func() {
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Background(p.Card),
+		s.BorderWidth(1),
+		s.BorderColor(p.CardBorder),
+		s.Radius(theme.RadiusXL),
+		s.Padding(0, 0, 6, 0),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(12, 14, 6, 14), s.Gap(8)).Children(func() {
+			ui.Text(a.Tr("自定义覆写规则", "Custom Override Rules")).Style(
+				s.FontSize(ts.Base),
+				s.FontWeight(s.Semibold),
+				s.TextColor(p.Foreground),
+				s.Grow(1),
+				s.SingleLine(true),
+			)
 			ui.Text(live(a, func() string { return fmt.Sprintf("%d", len(a.SettingsData.CustomRules)) })).
-				Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtle))
+				Style(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 		})
 		rowStyle := s.Of(
-			s.Background(p.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(p.Border),
-			s.Radius(theme.RadiusLG),
-			s.Padding(6, 10),
+			s.Width(s.Fill),
+			s.Padding(7, 14),
 			s.Gap(10),
+			s.Hover(s.Background(p.SurfaceHover)),
+		)
+		deleteStyle := s.Of(
+			s.Width(28),
+			s.Height(28),
+			s.NoShrink(true),
+			s.Radius(theme.RadiusMD),
+			s.Cursor(s.CursorPointer),
+			s.TextColor(p.ForegroundSubtle),
+			s.Hover(s.Background(p.DestructiveSurface), s.TextColor(p.Destructive)),
 		)
 		mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
-		ui.Column().Style(s.Gap(6)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			ui.For(live(a, func() []ruleRowCustom {
 				out := make([]ruleRowCustom, len(a.SettingsData.CustomRules))
 				for i, r := range a.SettingsData.CustomRules {
@@ -164,7 +189,7 @@ func customRulesCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				}
 				return out
 			}), func(r ruleRowCustom) string { return r.rule.ID }, func(r ruleRowCustom) {
-				customRuleRow(a, p, ts, rowStyle, mono, r)
+				customRuleRow(a, p, ts, rowStyle, deleteStyle, mono, r)
 			})
 		})
 	})
@@ -176,7 +201,7 @@ type ruleRowCustom struct {
 	rule  model.CustomRule
 }
 
-func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, rowStyle, mono s.Attr, cr ruleRowCustom) {
+func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, rowStyle, deleteStyle, mono s.Attr, cr ruleRowCustom) {
 	r, idx := cr.rule, cr.index
 	ui.Row().Key("crule-" + r.ID).Style(rowStyle).Children(func() {
 		enabled := ui.NewSignal(r.Enabled)
@@ -195,11 +220,14 @@ func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, rowStyle, mo
 		}
 		components.TagChip(p, ts, prio)
 		components.TagChip(p, ts, r.MatchType)
-		ui.Text(r.Pattern).Style(mono, s.TextColor(p.Foreground), s.Grow(1))
-		ui.Text("→ "+r.Outbound).Style(mono, s.TextColor(p.IconBlue))
-		components.IconActionButton(p, icons.Trash, a.Tr("删除", "Delete")).OnClick(a.Act(func() {
+		ui.Text(r.Pattern).Style(mono, s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0))
+		ui.Text(r.Outbound).Style(mono, s.FontWeight(s.Medium), s.TextColor(ruleOutboundColor(p, r.Outbound)))
+		delLabel := a.Tr("删除", "Delete")
+		ui.ButtonBase().Style(deleteStyle).Label(delLabel).Tooltip(delLabel).OnClick(a.Act(func() {
 			a.DeleteCustomRuleAt(idx)
-		}))
+		})).Children(func() {
+			ui.Icon(icons.Trash).Style(s.FontSize(14))
+		})
 	})
 }
 

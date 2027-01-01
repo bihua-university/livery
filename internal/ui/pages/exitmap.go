@@ -427,10 +427,31 @@ type selfShown struct {
 // exitMapList renders the card beside the map: each exit with its place, groups, latency and
 // rate, and under them where this device is.
 func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Memo[[]app.ExitRoute]) {
-	components.Card(p, func() {
-		components.SectionHeader(p, ts, a.Tr("出口节点", "Exits"), func() {
+	ui.Column().Style(
+		s.Width(292),
+		s.NoShrink(true),
+		s.MinHeight(0),
+		s.Background(p.Card),
+		s.BorderWidth(1),
+		s.BorderColor(p.CardBorder),
+		s.Radius(theme.RadiusXL),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Padding(12, 14, 6, 14),
+			s.Gap(8),
+		).Children(func() {
+			ui.Text(a.Tr("出口节点", "Exits")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
 			ui.Show(func() bool { return len(routes.Get()) > 0 }, func() {
-				components.TagChip(p, ts, func() string { return fmt.Sprintf("%d", len(routes.Get())) })
+				ui.Text(func() string { return fmt.Sprintf("%d", len(routes.Get())) }).Style(
+					s.FontSize(ts.SM),
+					s.Font(theme.MonoFont()),
+					s.FontFeatures("tnum"),
+					s.TextColor(p.ForegroundSubtle),
+					s.SingleLine(true),
+				)
 			})
 		})
 
@@ -446,14 +467,18 @@ func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Mem
 		}, func(shown exitListShown) {
 			switch shown {
 			case exitListStopped:
-				coreStoppedState(a, p, ts, icons.Map, a.Tr("启动核心后显示流量去往的出口", "Start the core to see where traffic leaves"))
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
+					coreStoppedState(a, p, ts, icons.Map, a.Tr("启动核心后显示流量去往的出口", "Start the core to see where traffic leaves"))
+				})
 			case exitListNone:
-				ui.DynamicOn(live(a, func() bool { return a.SettingsData.ProxyMode == model.ModeDirect }), func(direct bool) {
-					sub := a.Tr("当前没有策略组指向代理节点", "No proxy group points at a proxy node now")
-					if direct {
-						sub = a.Tr("直连模式下流量不经过代理出口", "In direct mode traffic leaves without a proxy")
-					}
-					components.EmptyState(p, ts, icons.Map, a.Tr("暂无代理出口", "No proxy exits"), sub, nil)
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
+					ui.DynamicOn(live(a, func() bool { return a.SettingsData.ProxyMode == model.ModeDirect }), func(direct bool) {
+						sub := a.Tr("当前没有策略组指向代理节点", "No proxy group points at a proxy node now")
+						if direct {
+							sub = a.Tr("直连模式下流量不经过代理出口", "In direct mode traffic leaves without a proxy")
+						}
+						components.EmptyState(p, ts, icons.Map, a.Tr("暂无代理出口", "No proxy exits"), sub, nil)
+					})
 				})
 			default:
 				rows := live(a, func() []exitRow {
@@ -469,7 +494,7 @@ func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Mem
 					return out
 				})
 				st := newExitRowStyles(p, ts)
-				ui.ScrollView().Key("exit-list").Style(s.Grow(1), s.MinHeight(0), s.Gap(6)).Children(func() {
+				ui.ScrollView().Key("exit-list").Style(s.Grow(1), s.MinHeight(0), s.Padding(2, 0, 6, 0)).Children(func() {
 					ui.For(rows, func(r exitRow) string { return r.route.Key }, func(r exitRow) {
 						exitMapRowStyled(a, p, ts, st, r)
 					})
@@ -483,8 +508,15 @@ func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Mem
 		}, func() {
 			exitMapASNNotice(a, p, ts)
 		})
-		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.NoShrink(true), s.Background(p.Border))
-		ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
+
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Padding(10, 14),
+			s.Gap(8),
+			s.BorderWidth(1, 0, 0, 0),
+			s.BorderColor(p.Border),
+		).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Text(a.Tr("本机位置", "This device")).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 				ui.Row().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
@@ -505,7 +537,7 @@ func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Mem
 				Disabled(live(a, a.Locating)).
 				OnClick(a.Act(func() { a.LocateSelf(true) }))
 		})
-	}).Style(s.Width(292), s.NoShrink(true), s.MinHeight(0), s.Padding(12, 14), s.Gap(8))
+	})
 }
 
 type exitRowStyles struct {
@@ -519,15 +551,12 @@ func newExitRowStyles(p theme.Palette, ts theme.TypeScale) exitRowStyles {
 	swatchBase := s.Of(s.Width(8), s.Height(8), s.NoShrink(true), s.Radius(theme.RadiusFull))
 	return exitRowStyles{
 		row: s.Of(
-			s.Padding(8, 10),
+			s.Width(s.Fill),
+			s.Padding(9, 14),
 			s.Gap(10),
 			s.Justify(s.Start),
-			s.Radius(theme.RadiusLG),
-			s.Background(p.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(p.Border),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+			s.Hover(s.Background(p.SurfaceHover)),
 		),
 		swatchBase: swatchBase,
 		swatchIdle: s.Of(swatchBase, s.Opacity(0.4)),
@@ -596,12 +625,12 @@ func exitMapRowStyled(a *app.App, p theme.Palette, ts theme.TypeScale, st exitRo
 // Livery downloads no geodata unasked, so it is fetched only when the button is pressed.
 func exitMapASNNotice(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	ui.Row().Style(
+		s.Width(s.Fill),
 		s.NoShrink(true),
 		s.Gap(8),
-		s.Padding(8, 10),
-		s.Radius(theme.RadiusLG),
+		s.Padding(10, 14),
 		s.Background(p.Surface),
-		s.BorderWidth(1),
+		s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(p.Border),
 	).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -661,7 +690,7 @@ func exitSourceChip(a *app.App, p theme.Palette, ts theme.TypeScale, r app.ExitR
 		label = a.Tr("按名称", "By name")
 	}
 	ui.Box().Style(s.NoShrink(true), s.Background(bg), s.Radius(theme.RadiusSM), s.Padding(1, 5)).Children(func() {
-		ui.Text(label).Style(s.FontSize(theme.Plus(ts.XS, -1)), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true))
+		ui.Text(label).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true))
 	})
 }
 

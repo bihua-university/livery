@@ -48,6 +48,44 @@ func PrimaryActionButton[L ui.StringValue](p theme.Palette, ts theme.TypeScale, 
 	})
 }
 
+// EmphasizedActionButton renders a quiet neutral outline button that switches to filled primary
+// styling only while active returns true (for example, when a form has unsaved changes or an
+// update is ready to install).
+func EmphasizedActionButton[L ui.StringValue](p theme.Palette, ts theme.TypeScale, icon *ui.SVG, label L, active func() bool) ui.Element {
+	return ui.ButtonBase().Style(
+		s.Height(28),
+		s.Padding(0, 10),
+		s.Gap(6),
+		s.Radius(theme.RadiusLG),
+		s.Background(p.Card),
+		s.BorderWidth(1),
+		s.BorderColor(p.Border),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+		s.When(active,
+			s.Background(p.Primary),
+			s.BorderColor(p.Primary),
+			s.Hover(s.Background(p.Primary), s.BorderColor(p.Primary), s.Opacity(0.9)),
+		),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+	).Children(func() {
+		if icon != nil {
+			ui.Icon(icon).Style(
+				s.FontSize(14),
+				s.TextColor(p.ForegroundSubtle),
+				s.When(active, s.TextColor(p.PrimaryForeground)),
+			)
+		}
+		ui.Text(label).Style(
+			s.FontSize(ts.SM),
+			s.FontWeight(s.Medium),
+			s.TextColor(p.Foreground),
+			s.When(active, s.TextColor(p.PrimaryForeground)),
+			s.SingleLine(true),
+		)
+	})
+}
+
 // LiveActionButton is ActionButton whose icon and label follow the state label reads, for a
 // button whose wording changes with what it does (Pause/Resume).
 func LiveActionButton(p theme.Palette, ts theme.TypeScale, look func() (icon *ui.SVG, label string)) ui.Element {

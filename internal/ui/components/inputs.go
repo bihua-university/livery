@@ -54,9 +54,9 @@ func toggleTrack(el ui.Element, p theme.Palette, on *ui.Signal[bool], w, h float
 // returns the input. onSubmit, if any, runs as Enter is pressed in it.
 func LabeledInput(t Tracker, p theme.Palette, ts theme.TypeScale, key, label, placeholder string, val *string, onSubmit func()) ui.Element {
 	var input ui.Element
-	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-		ui.Text(label).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
-		input = TextField(t, val, placeholder, onSubmit).Key(key).Style(s.Width(s.Fill))
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
+		ui.Text(label).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+		input = TextField(t, val, placeholder, onSubmit).Key(key).Style(s.Width(s.Fill), s.Height(32))
 	})
 	return input
 }
@@ -82,10 +82,10 @@ func TextField(t Tracker, val *string, placeholder string, onSubmit func()) *ui.
 // onChange, if any, after the user picks an option.
 func LabeledSelect(t Tracker, p theme.Palette, ts theme.TypeScale, key, label string, val *string, options []string, onChange func()) ui.Element {
 	var sel ui.Element
-	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-		ui.Text(label).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
+		ui.Text(label).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 		sig, commit := Field(t, val)
-		sel = ui.Select(sig, options).OnChange(commit).Key(key).Style(s.Width(s.Fill))
+		sel = ui.Select(sig, options).OnChange(commit).Key(key).Style(s.Width(s.Fill), s.Height(32))
 		onUserChange(t, sel, onChange)
 	})
 	return sel

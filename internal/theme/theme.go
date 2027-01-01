@@ -382,13 +382,12 @@ func MonoFont() string {
 // TypeScale is the application's typography hierarchy. Each size is a function that a style
 // attribute binds (style.FontSize(s.SM)), so text follows the UI font size setting in place.
 type TypeScale struct {
-	Base          func() float32
-	XL            func() float32
-	LG            func() float32
-	Caption       func() float32
-	SM            func() float32
-	XS            func() float32
-	SettingsTitle func() float32
+	Base    func() float32
+	XL      func() float32
+	LG      func() float32
+	Caption func() float32
+	SM      func() float32
+	XS      func() float32
 }
 
 // NewScale returns the typography hierarchy anchored at the base size base returns (default 14px),
@@ -398,13 +397,12 @@ func NewScale(base func() float32) TypeScale {
 		return func() float32 { return clampBase(base()) + d }
 	}
 	return TypeScale{
-		Base:          at(0),
-		XL:            at(4),
-		LG:            at(2),
-		Caption:       at(-1),
-		SM:            at(-2),
-		XS:            at(-4),
-		SettingsTitle: at(10),
+		Base:    at(0),
+		XL:      at(4),
+		LG:      at(2),
+		Caption: at(-1),
+		SM:      at(-2),
+		XS:      at(-4),
 	}
 }
 
