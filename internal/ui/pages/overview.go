@@ -11,13 +11,15 @@ import (
 	"github.com/egoist/mygo/ui/chart"
 
 	"github.com/bihua-university/livery/internal/app"
+	"github.com/bihua-university/livery/internal/geo"
 	"github.com/bihua-university/livery/internal/icons"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/theme"
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
-// Overview renders the minimalist Bento dashboard filling the viewport without vertical scrolling.
+// Overview renders the Bento dashboard filling the viewport without vertical scrolling,
+// keeping the card grid intact while removing nested card/button boxes inside cards.
 func Overview(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14), s.Gap(10), s.MinHeight(0)).Children(func() {
 		overviewAlerts(a, p, ts)
@@ -152,6 +154,37 @@ func monoSmall(p theme.Palette, ts theme.TypeScale) s.Attr {
 	return s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 }
 
+func overviewGhostBtn(p theme.Palette, ts theme.TypeScale, icon *ui.SVG, label string) ui.Element {
+	return ui.ButtonBase().Style(
+		s.Height(24),
+		s.Padding(0, 8),
+		s.Gap(5),
+		s.NoShrink(true),
+		s.Radius(theme.RadiusMD),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(canvasRowHover)),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+	).Children(func() {
+		if icon != nil {
+			ui.Icon(icon).Style(s.FontSize(13), s.TextColor(p.ForegroundSubtle))
+		}
+		ui.Text(label).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+	})
+}
+
+func overviewGhostIconBtn(p theme.Palette, icon *ui.SVG, tooltip string) ui.Element {
+	return ui.ButtonBase().Style(
+		s.Width(24), s.Height(24),
+		s.NoShrink(true),
+		s.Radius(theme.RadiusMD),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(canvasRowHover)),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+	).Label(tooltip).Tooltip(tooltip).Children(func() {
+		ui.Icon(icon).Style(s.FontSize(13), s.TextColor(p.ForegroundSubtle))
+	})
+}
+
 func overviewHeroCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	components.Card(p, func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
@@ -168,8 +201,28 @@ func overviewHeroCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		})
 
 		ui.Spacer()
-		ui.Text(live(a, func() string { return heroHeadline(a) })).
-			Style(s.FontSize(theme.Plus(ts.XL, 2)), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
+		ui.Row().Style(s.Gap(10), s.MinWidth(0)).Children(func() {
+			ui.Text(live(a, func() string { return heroHeadline(a) })).
+				Style(s.FontSize(theme.Plus(ts.XL, 2)), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			ui.ButtonBase().Key("ov-check-quality").Style(
+				s.Height(26),
+				s.Padding(0, 10),
+				s.Gap(5),
+				s.NoShrink(true),
+				s.Radius(theme.RadiusMD),
+				s.Background(p.SurfaceHover),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(p.Selected)),
+				s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+			).Disabled(live(a, func() bool { return a.CoreInfo.Status != model.CoreRunning || a.IsCoreBusy() })).
+				OnClick(a.Act(func() {
+					a.ShowQualityModal = true
+					a.CheckQuality()
+				})).Children(func() {
+				ui.Icon(icons.Zap).Style(s.FontSize(13), s.TextColor(p.ForegroundSubtle))
+				ui.Text(a.Tr("节点质量检测", "Check egress")).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
+			})
+		})
 
 		ui.Row().Style(s.Gap(16)).Children(func() {
 			ui.Text(live(a, func() string {
@@ -254,7 +307,7 @@ func overviewQuickControlsRow(a *app.App, p theme.Palette, ts theme.TypeScale) {
 							return ""
 						}), func(tag string) {
 							if tag != "" {
-								components.TagChip(p, ts, tag)
+								ui.Text(tag).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.IconBlue), s.SingleLine(true))
 							}
 						})
 					})
@@ -290,14 +343,9 @@ func overviewInfoTrio(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	ui.Box().Style(s.NoShrink(true), s.Columns(s.Repeat(3, s.Fr(1))), s.Gap(10)).Children(func() {
 		// 1. Local IP & LAN Proxy
 		components.Card(p, func() {
-			components.SectionHeader(p, ts, a.Tr("内网 IP", "Local IP"), func() {
-				components.ActionButton(p, ts, icons.Zap, a.Tr("节点质量检测", "Check egress")).Key("ov-check-quality").
-					Disabled(live(a, func() bool { return a.CoreInfo.Status != model.CoreRunning || a.IsCoreBusy() })).
-					OnClick(a.Act(func() {
-						a.ShowQualityModal = true
-						a.CheckQuality()
-					}))
-				components.IconActionButton(p, icons.Copy, a.Tr("复制内网 IP", "Copy Local IP")).OnClick(a.Act(func() {
+			ui.Row().Style(s.Height(24), s.Gap(4)).Children(func() {
+				ui.Text(a.Tr("内网 IP", "Local IP")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+				overviewGhostIconBtn(p, icons.Copy, a.Tr("复制内网 IP", "Copy Local IP")).OnClick(a.Act(func() {
 					mygo.Clipboard.WriteText(a.LocalIP)
 					a.Notify(a.Tr("已复制 ", "Copied ") + a.LocalIP)
 				}))
@@ -330,17 +378,16 @@ func overviewInfoTrio(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				}
 				return activeProfileShown{ok: true, id: prof.ID, name: prof.Name, kind: prof.Kind, url: prof.URL, usage: prof.Usage}
 			}), func(prof activeProfileShown) {
-				components.SectionHeader(p, ts, a.Tr("当前配置", "Active Profile"), func() {
-					ui.Row().Style(s.Gap(6)).Children(func() {
-						if prof.ok && prof.kind == "remote" {
-							components.IconActionButton(p, icons.Refresh, a.Tr("更新订阅", "Update")).OnClick(a.Act(func() {
-								a.RefreshProfileAsync(prof.id)
-							}))
-						}
-						components.IconActionButton(p, icons.Profiles, a.Tr("管理配置", "Profiles")).OnClick(a.Act(func() {
-							a.SetActivePage(app.PageProfiles)
+				ui.Row().Style(s.Height(24), s.Gap(2)).Children(func() {
+					ui.Text(a.Tr("当前配置", "Active Profile")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+					if prof.ok && prof.kind == "remote" {
+						overviewGhostIconBtn(p, icons.Refresh, a.Tr("更新订阅", "Update")).OnClick(a.Act(func() {
+							a.RefreshProfileAsync(prof.id)
 						}))
-					})
+					}
+					overviewGhostIconBtn(p, icons.Profiles, a.Tr("管理配置", "Profiles")).OnClick(a.Act(func() {
+						a.SetActivePage(app.PageProfiles)
+					}))
 				})
 				if !prof.ok {
 					ui.Text(a.Tr("添加配置", "Add Profile")).Style(s.FontSize(ts.LG), s.FontWeight(s.Semibold), s.TextColor(p.ForegroundSubtle))
@@ -353,7 +400,7 @@ func overviewInfoTrio(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				}
 				sub := a.Tr("本地配置文件", "Local profile")
 				if prof.kind == "remote" {
-					sub = prof.url
+					sub, _ = profileSourceLabel(model.Profile{Kind: prof.kind, URL: prof.url})
 				}
 				ui.Text(sub).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 			})
@@ -361,8 +408,10 @@ func overviewInfoTrio(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 		// 3. Memory Info
 		components.Card(p, func() {
-			components.SectionHeader(p, ts, a.Tr("内存信息", "Memory"), func() {
-				components.TagChip(p, ts, live(a, func() string { return fmt.Sprintf("API :%d", a.SettingsData.ClashAPIPort) }))
+			ui.Row().Style(s.Height(24), s.Gap(8)).Children(func() {
+				ui.Text(a.Tr("内存信息", "Memory")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+				ui.Text(live(a, func() string { return fmt.Sprintf("API :%d", a.SettingsData.ClashAPIPort) })).
+					Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtlest), s.SingleLine(true))
 			})
 			ui.Text(live(a, func() string { return components.FormatBytes(a.AppMemoryBytes + a.MemoryBytes) })).
 				Style(s.FontSize(ts.LG), s.FontWeight(s.Semibold), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.Foreground), s.SingleLine(true))
@@ -435,8 +484,9 @@ func overviewBottomRow(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		})
 
 		components.Card(p, func() {
-			components.SectionHeader(p, ts, a.Tr("策略组", "Proxy Groups"), func() {
-				components.ActionButton(p, ts, icons.Proxies, a.Tr("切换节点", "Proxies")).OnClick(a.Act(func() {
+			ui.Row().Style(s.Padding(0, 6), s.Gap(8)).Children(func() {
+				ui.Text(a.Tr("策略组", "Proxy Groups")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+				overviewGhostBtn(p, ts, icons.Proxies, a.Tr("切换节点", "Proxies")).OnClick(a.Act(func() {
 					a.SetActivePage(app.PageProxies)
 				}))
 			})
@@ -459,28 +509,26 @@ func overviewBottomRow(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					nil)
 			}, func() {
 				rowStyle := s.Of(
-					s.Padding(7, 10),
+					s.Width(s.Fill),
+					s.Padding(7, 6),
 					s.Gap(8),
 					s.Justify(s.Start),
-					s.Radius(theme.RadiusLG),
-					s.Background(p.Surface),
-					s.BorderWidth(1),
-					s.BorderColor(p.Border),
+					s.Radius(theme.RadiusMD),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderHover)),
+					s.Hover(s.Background(canvasRowHover)),
 				)
-				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(6), s.Overflow(s.Clip)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(2), s.Overflow(s.Clip)).Children(func() {
 					ui.For(groups, func(g groupSummary) string { return g.name }, func(g groupSummary) {
 						ui.ButtonBase().Key("ov-grp-"+g.name).Style(rowStyle).Label(g.name).OnClick(a.Act(func() { a.OpenGroup(g.name) })).Children(func() {
-							ui.Text(g.name).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+							ui.Text(g.name).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 							if g.now != "" {
-								ui.Text(g.now).Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.IconBlue), s.SingleLine(true))
+								ui.Text(geo.TrimFlag(g.now)).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.NoShrink(true), s.SingleLine(true))
 							}
 						})
 					})
 				})
 			})
-		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(12, 14), s.Gap(8))
+		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(12, 8), s.Gap(8))
 	})
 }
 

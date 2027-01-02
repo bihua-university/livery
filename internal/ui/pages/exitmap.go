@@ -743,7 +743,7 @@ func overviewExitMapCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	routes := exitRoutesMemo(a)
 	components.Card(p, func() {
 		components.SectionHeader(p, ts, a.Tr("出口地图", "Exit Map"), func() {
-			components.ActionButton(p, ts, icons.Map, a.Tr("查看地图", "Open Map")).Key("ov-map-open").OnClick(a.Act(func() {
+			overviewGhostBtn(p, ts, icons.Map, a.Tr("查看地图", "Open Map")).Key("ov-map-open").OnClick(a.Act(func() {
 				a.SetActivePage(app.PageMap)
 			}))
 		})
@@ -753,23 +753,20 @@ func overviewExitMapCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			s.MinHeight(0),
 			s.Width(s.Fill),
 			s.Radius(theme.RadiusLG),
-			s.Background(p.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(p.Border),
 			s.Overflow(s.Clip),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.BorderColor(p.BorderHover)),
+			s.Hover(s.Background(canvasRowHover)),
 		).Label(a.Tr("打开出口地图", "Open the exit map")).OnClick(a.Act(func() {
 			a.SetActivePage(app.PageMap)
 		})).Children(func() {
-			sc := exitMapCanvas(a, p, ts, "ov-map-canvas", routes, p.Surface.Over(p.Card), true, nil, nil)
+			sc := exitMapCanvas(a, p, ts, "ov-map-canvas", routes, p.Card, true, nil, nil)
 			caption := ui.Text(func() string {
 				a.Track()
 				if a.CoreInfo.Status != model.CoreRunning {
 					return a.Tr("Mihomo 核心未运行", "Mihomo core is not running")
 				}
 				return fmt.Sprintf(a.Tr("%d 个出口", "%d exits"), len(routes.Get()))
-			}).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true), s.Position(s.Absolute), s.Left(10), s.Bottom(8))
+			}).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true), s.Position(s.Absolute), s.Left(4), s.Bottom(4))
 			sc.avoid = func() []ui.Rect { return []ui.Rect{caption.LayoutBounds()} }
 		})
 	}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(12, 14), s.Gap(8))

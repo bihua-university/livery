@@ -15,7 +15,7 @@ import (
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
-// logsShown is what the logs card shows: a placeholder, or the list following its end or not.
+// logsShown is what the logs view shows: a placeholder, or the list following its end or not.
 type logsShown uint8
 
 const (
@@ -25,7 +25,8 @@ const (
 	logsEmpty
 )
 
-// Logs renders the dense terminal-style core log viewer backed by on-demand disk tailing.
+// Logs renders the dense terminal-style core log viewer directly on the page canvas with
+// borderless toolbar actions and fixed-width level columns.
 func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	// The page loads the entries it shows as the filter changes and new ones arrive.
 	ui.WatchFunc(a.Rev, func(_, _ uint64) {
@@ -33,6 +34,24 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			a.Touch()
 		}
 	}, nil)
+
+	ghostBtn := s.Of(
+		s.Height(28),
+		s.Padding(0, 10),
+		s.Gap(6),
+		s.Radius(theme.RadiusLG),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(canvasRowHover)),
+	)
+	ghostIcon := s.Of(
+		s.Width(28), s.Height(28),
+		s.NoShrink(true),
+		s.Radius(theme.RadiusLG),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(canvasRowHover)),
+	)
+	dangerGhostIcon := s.Of(ghostIcon, s.Hover(s.Background(p.DestructiveSurface)))
+	autoScrollOn := live(a, func() bool { return a.LogAutoScroll })
 
 	ui.Column().Style(pageStyle).Children(func() {
 		ui.Row().Style(toolbarStyle).Children(func() {
@@ -56,34 +75,67 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				ui.Spinner().Style(s.FontSize(13), s.TextColor(p.Primary)).Label(a.Tr("正在刷新日志", "Refreshing logs"))
 			})
 
-			components.ActionButton(p, ts, nil, a.Tr("自动滚动", "Auto-scroll")).
-				Style(s.When(live(a, func() bool { return a.LogAutoScroll }), s.Background(p.Selected), s.BorderColor(p.Primary))).
-				OnClick(a.Act(func() { a.LogAutoScroll = !a.LogAutoScroll }))
+			ui.ButtonBase().Style(
+				ghostBtn,
+				s.When(autoScrollOn, s.Background(canvasRowSelected)),
+			).OnClick(a.Act(func() { a.LogAutoScroll = !a.LogAutoScroll })).Children(func() {
+				ui.Box().Style(
+					s.Width(6), s.Height(6),
+					s.NoShrink(true),
+					s.Radius(theme.RadiusFull),
+					s.Background(p.ForegroundSubtlest),
+					s.When(autoScrollOn, s.Background(p.Accent)),
+				)
+				ui.Text(a.Tr("自动滚动", "Auto-scroll")).Style(
+					s.FontSize(ts.SM),
+					s.FontWeight(s.Medium),
+					s.TextColor(p.ForegroundSubtle),
+					s.When(autoScrollOn, s.TextColor(p.Foreground)),
+					s.SingleLine(true),
+				)
+			})
 
-			components.LiveActionButton(p, ts, func() (*ui.SVG, string) {
-				if a.Track(); a.LogPaused {
-					return icons.Play, a.Tr("继续", "Resume")
-				}
-				return icons.Pause, a.Tr("暂停", "Pause")
-			}).OnClick(a.Act(func() { a.LogPaused = !a.LogPaused }))
+			ui.ButtonBase().Style(ghostBtn).OnClick(a.Act(func() { a.LogPaused = !a.LogPaused })).Children(func() {
+				ui.Icon(live(a, func() *ui.SVG {
+					if a.LogPaused {
+						return icons.Play
+					}
+					return icons.Pause
+				})).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
+				ui.Text(live(a, func() string {
+					if a.LogPaused {
+						return a.Tr("继续", "Resume")
+					}
+					return a.Tr("暂停", "Pause")
+				})).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
+			})
+
 			if a.LogStore != nil {
-				components.IconActionButton(p, icons.Folder, a.Tr("打开日志目录", "Open Logs Folder")).OnClick(func() {
-					app.OpenFolderInOS(a.LogStore.Dir())
-				})
+				ui.ButtonBase().Style(ghostIcon).
+					Label(a.Tr("打开日志目录", "Open Logs Folder")).
+					Tooltip(a.Tr("打开日志目录", "Open Logs Folder")).
+					OnClick(func() { app.OpenFolderInOS(a.LogStore.Dir()) }).
+					Children(func() {
+						ui.Icon(icons.Folder).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
+					})
 			}
-			components.IconActionButton(p, icons.Copy, a.Tr("复制日志", "Copy Logs")).OnClick(a.Act(func() { copyVisibleLogs(a) }))
-			components.IconActionButton(p, icons.Trash, a.Tr("清空日志", "Clear Logs")).OnClick(a.Act(a.ClearLogs))
+			ui.ButtonBase().Style(ghostIcon).
+				Label(a.Tr("复制日志", "Copy Logs")).
+				Tooltip(a.Tr("复制日志", "Copy Logs")).
+				OnClick(a.Act(func() { copyVisibleLogs(a) })).
+				Children(func() {
+					ui.Icon(icons.Copy).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
+				})
+			ui.ButtonBase().Style(dangerGhostIcon).
+				Label(a.Tr("清空日志", "Clear Logs")).
+				Tooltip(a.Tr("清空日志", "Clear Logs")).
+				OnClick(a.Act(a.ClearLogs)).
+				Children(func() {
+					ui.Icon(icons.Trash).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
+				})
 		})
 
-		ui.Column().Style(
-			s.Grow(1),
-			s.MinHeight(0),
-			s.Background(p.Card),
-			s.BorderWidth(1),
-			s.BorderColor(p.CardBorder),
-			s.Radius(theme.RadiusXL),
-			s.Overflow(s.Clip),
-		).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.DynamicOn(live(a, func() logsShown {
 				switch {
 				case a.LogsLoading && !a.IsLogsLoaded():
@@ -112,48 +164,81 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 // logRow is a log entry as the list shows it, keyed by its time and how many entries of that
 // time came before it: the key stays as the window of entries slides, so rows already shown stay.
+// cornerMask encodes which ends of a tinted row round so adjacent warn/error rows merge seamlessly.
 type logRow struct {
-	key   string
-	entry model.LogEntry
+	key        string
+	entry      model.LogEntry
+	cornerMask uint8 // bit 0: round top, bit 1: round bottom
+}
+
+func logRowTint(lvl string) uint8 {
+	switch lvl {
+	case "warning", "warn":
+		return 1
+	case "error", "fatal":
+		return 2
+	default:
+		return 0
+	}
 }
 
 func logsList(a *app.App, p theme.Palette, ts theme.TypeScale, follow bool) {
 	rows := live(a, func() []logRow {
-		out := make([]logRow, len(a.Logs))
-		seen := make(map[int64]int, len(a.Logs))
+		n := len(a.Logs)
+		out := make([]logRow, n)
+		seen := make(map[int64]int, n)
 		for i, e := range a.Logs {
 			at := e.Time.UnixNano()
-			out[i] = logRow{fmt.Sprintf("%d-%d", at, seen[at]), e}
+			var mask uint8
+			if logRowTint(e.Level) != 0 {
+				if i == 0 || logRowTint(a.Logs[i-1].Level) == 0 {
+					mask |= 1
+				}
+				if i == n-1 || logRowTint(a.Logs[i+1].Level) == 0 {
+					mask |= 2
+				}
+			}
+			out[i] = logRow{key: fmt.Sprintf("%d-%d", at, seen[at]), entry: e, cornerMask: mask}
 			seen[at]++
 		}
 		return out
 	})
 	key := func(r logRow) string { return r.key }
 	mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()))
-	rowBase := s.Of(s.Padding(4, 12), s.Gap(10), s.Align(s.Start))
-	rowWarn := s.Of(rowBase, s.Background(p.WarningSurface))
-	rowErr := s.Of(rowBase, s.Background(p.DestructiveSurface))
+	rowBase := s.Of(s.Width(s.Fill), s.Padding(5, 10), s.Gap(12), s.Align(s.Start))
+	radii := [4]s.Attr{
+		s.Radius(0),
+		s.Radius(theme.RadiusMD, theme.RadiusMD, 0, 0),
+		s.Radius(0, 0, theme.RadiusMD, theme.RadiusMD),
+		s.Radius(theme.RadiusMD),
+	}
+	var rowWarn, rowErr [4]s.Attr
+	for i, rad := range radii {
+		rowWarn[i] = s.Of(rowBase, s.Background(p.WarningSurface), rad)
+		rowErr[i] = s.Of(rowBase, s.Background(p.DestructiveSurface), rad)
+	}
+	lvlStyle := s.Of(mono, s.Width(42), s.NoShrink(true), s.FontWeight(s.Semibold), s.SingleLine(true))
 	list := ui.List(rows, key, func(r logRow, _ ui.ListRow) {
 		entry := r.entry
 		row := rowBase
 		lvlColor := p.ForegroundSubtle
 		switch entry.Level {
 		case "warning", "warn":
-			row = rowWarn
+			row = rowWarn[r.cornerMask]
 			lvlColor = p.WarningSurfaceForeground
 		case "error", "fatal":
-			row = rowErr
+			row = rowErr[r.cornerMask]
 			lvlColor = p.DestructiveSurfaceFg
 		case "info":
 			lvlColor = p.IconBlue
 		}
 		ui.Row().Style(row).Children(func() {
 			ui.Text(entry.Time.Format("15:04:05")).
-				Style(mono, s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtlest), s.NoWrap(true))
-			ui.Text(fmt.Sprintf("%-5s", strings.ToUpper(shortLevel(entry.Level)))).
-				Style(mono, s.FontWeight(s.Semibold), s.TextColor(lvlColor), s.NoWrap(true))
+				Style(mono, s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtlest), s.NoShrink(true), s.NoWrap(true))
+			ui.Text(strings.ToUpper(shortLevel(entry.Level))).
+				Style(lvlStyle, s.TextColor(lvlColor))
 			ui.Text(entry.Message).
-				Style(mono, s.TextColor(p.Foreground), s.Grow(1)).Selectable()
+				Style(mono, s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0)).Selectable()
 		})
 	}).Style(s.Grow(1))
 	if follow {

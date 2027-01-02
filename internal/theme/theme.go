@@ -359,8 +359,8 @@ func BuildTableTheme(dark bool, uiFontSize float32) *ui.Theme {
 		return cached
 	}
 	copyTheme := *uiBase
-	copyTheme.Background = p.Card
-	copyTheme.Accent = p.Card.Mix(p.Foreground, 0.11)
+	copyTheme.Background = p.Background
+	copyTheme.Accent = p.Background.Mix(p.Foreground, 0.07)
 	copyTheme.InactiveAccent = copyTheme.Accent
 	copyTheme.AccentText = p.Foreground
 	uiThemeCache[key] = &copyTheme
