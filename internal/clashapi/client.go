@@ -520,6 +520,35 @@ func (c *Client) GetRules(ctx context.Context) ([]model.RuleEntry, error) {
 	return slices.DeleteFunc(res.Rules, func(r model.RuleEntry) bool { return isExitProbe(r.Proxy) }), nil
 }
 
+// QueryDNS runs an active DNS lookup via Mihomo's GET /dns/query endpoint.
+func (c *Client) QueryDNS(ctx context.Context, name, qtype string) (model.DNSQueryResult, error) {
+	domain := strings.TrimSpace(name)
+	if domain == "" {
+		return model.DNSQueryResult{}, fmt.Errorf("domain is empty")
+	}
+	qt := strings.ToUpper(strings.TrimSpace(qtype))
+	if qt == "" {
+		qt = "A"
+	}
+	q := url.Values{}
+	q.Set("name", domain)
+	q.Set("type", qt)
+
+	start := time.Now()
+	resp, err := c.do(ctx, http.MethodGet, "/dns/query?"+q.Encode(), nil)
+	if err != nil {
+		return model.DNSQueryResult{}, err
+	}
+	var res model.DNSQueryResult
+	if err := decodeJSON(resp, &res); err != nil {
+		return model.DNSQueryResult{}, err
+	}
+	res.Domain = domain
+	res.QType = qt
+	res.Elapsed = time.Since(start)
+	return res, nil
+}
+
 func streamNDJSON[T any](ctx context.Context, c *Client, name, path string, maxBuf int, checkUnsupported bool, onItem func(T)) error {
 	resp, err := c.doStream(ctx, path)
 	if err != nil {

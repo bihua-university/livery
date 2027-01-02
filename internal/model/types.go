@@ -547,6 +547,23 @@ type RuleEntry struct {
 	Size    int    `json:"size,omitempty"`
 }
 
+// DNSAnswer represents one resource record returned by Mihomo's /dns/query endpoint.
+type DNSAnswer struct {
+	Name string `json:"Name"`
+	Type uint16 `json:"Type"`
+	TTL  uint32 `json:"TTL"`
+	Data string `json:"Data"`
+}
+
+// DNSQueryResult holds the structured response from Mihomo's GET /dns/query.
+type DNSQueryResult struct {
+	Domain  string        `json:"domain"`
+	QType   string        `json:"qtype"`
+	Status  int           `json:"Status"`
+	Answers []DNSAnswer   `json:"Answer"`
+	Elapsed time.Duration `json:"-"`
+}
+
 // LogEntry represents a single Mihomo or app log line.
 type LogEntry struct {
 	Time    time.Time `json:"time"`

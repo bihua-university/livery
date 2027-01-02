@@ -23,7 +23,7 @@ const (
 	rulesEmpty
 )
 
-// RulesState holds Rules-page-local UI state (search filter and Add Rule modal drafts).
+// RulesState holds Rules-page-local UI state (search filter, diagnostics modal, and Add Rule drafts).
 type RulesState struct {
 	Search       *ui.Signal[string]
 	ShowAddModal *ui.Signal[bool]
@@ -31,6 +31,7 @@ type RulesState struct {
 	DraftPat     *ui.Signal[string]
 	DraftOut     *ui.Signal[string]
 	DraftPrep    *ui.Signal[bool]
+	Diag         *RulesDiagState
 }
 
 // NewRulesState constructs default UI state for the Rules page.
@@ -42,6 +43,7 @@ func NewRulesState() *RulesState {
 		DraftPat:     ui.NewSignal(""),
 		DraftOut:     ui.NewSignal("direct"),
 		DraftPrep:    ui.NewSignal(true),
+		Diag:         NewRulesDiagState(),
 	}
 }
 
@@ -64,13 +66,15 @@ func RulesWith(a *app.App, rst *RulesState, p theme.Palette, ts theme.TypeScale)
 
 	ui.Column().Style(pageStyle).Children(func() {
 		ui.Row().Style(toolbarStyle).Children(func() {
-			ui.SearchField(rst.Search).
-				Placeholder(a.Tr("搜索规则类型、内容或出站...", "Search rule type, pattern, or outbound...")).
+			components.SearchField(rst.Search, a.Tr("搜索规则类型、内容或出站...", "Search rule type, pattern, or outbound...")).
 				Key("rule-search").Style(s.Width(280))
 			ui.Spacer()
 			components.IconActionButton(p, icons.Refresh, a.Tr("刷新规则", "Refresh Rules")).
 				Disabled(live(a, func() bool { return a.RulesLoading })).
 				OnClick(a.Act(a.RefreshRulesNow))
+			components.ActionButton(p, ts, icons.Zap, a.Tr("分流与 DNS 诊断", "DNS & Rule Test")).
+				Key("open-rules-diag").
+				OnClick(func() { rst.Diag.OpenModal() })
 			components.PrimaryActionButton(p, ts, icons.Plus, a.Tr("添加自定义规则", "Add Custom Rule")).OnClick(func() {
 				rst.DraftType.Set("domain_suffix")
 				rst.DraftPat.Set("")
@@ -122,6 +126,7 @@ func RulesWith(a *app.App, rst *RulesState, p theme.Palette, ts theme.TypeScale)
 	})
 
 	addRuleModal(a, rst, p, ts)
+	rulesDiagModal(a, rst.Diag, p, ts)
 }
 
 // ruleRow is a routing rule as the list shows it, keyed by what it matches and how many equal

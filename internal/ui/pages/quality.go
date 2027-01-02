@@ -23,7 +23,7 @@ type qualityShown struct {
 }
 
 func qualityModal(a *app.App, p theme.Palette, ts theme.TypeScale) {
-	components.ModalShell(a, p, &a.ShowQualityModal, 500, func() {
+	components.ModalShell(a, p, &a.ShowQualityModal, 540, func() {
 		ui.Text(a.Tr("节点质量检测", "Egress quality")).Style(modalTitle(p, ts))
 		muted := s.TextColor(p.ForegroundSubtle)
 		ui.DynamicOn(live(a, func() qualityShown {
@@ -86,6 +86,8 @@ func qualityReport(a *app.App, p theme.Palette, ts theme.TypeScale, report diagn
 		ui.Text(strings.Join(parts, " · ")).Style(s.FontSize(ts.SM), s.TextColor(p.Foreground))
 	}
 	ui.Divider()
+	qualityLeakSection(a, p, ts, report)
+	ui.Divider()
 	for _, service := range report.Services {
 		ui.Row().Key(service.Name).Children(func() {
 			ui.Text(service.Name).Style(s.Grow(1), s.TextColor(p.Foreground))
@@ -100,4 +102,67 @@ func qualityReport(a *app.App, p theme.Palette, ts theme.TypeScale, report diagn
 			ui.Text(label).Style(s.FontSize(ts.SM), s.TextColor(color))
 		})
 	}
+}
+
+func qualityLeakSection(a *app.App, p theme.Palette, ts theme.TypeScale, report diagnostics.Report) {
+	monoSub := s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+
+	// DNS Leak row
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(a.Tr("DNS 泄露", "DNS Leak")).Style(s.FontSize(ts.SM), s.TextColor(p.Foreground), s.Grow(1))
+			switch report.DNSLeak.Status {
+			case diagnostics.LeakSafe:
+				ui.Text(a.Tr("未发现泄露", "No leak")).Style(s.FontSize(ts.SM), s.TextColor(p.Success))
+			case diagnostics.LeakDetected:
+				ui.Text(a.Tr("检测到 DNS 泄露", "DNS leak detected")).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Warning))
+			default:
+				ui.Text(a.Tr("暂不可用", "Unavailable")).Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
+			}
+		})
+		limit := min(len(report.DNSLeak.Servers), 3)
+		for i := range limit {
+			srv := report.DNSLeak.Servers[i]
+			parts := []string{srv.IP}
+			if srv.Country != "" {
+				parts = append(parts, srv.Country)
+			}
+			if srv.ASN != "" {
+				parts = append(parts, srv.ASN)
+			}
+			ui.Text(strings.Join(parts, " · ")).Style(monoSub)
+		}
+		if len(report.DNSLeak.Servers) > limit {
+			ui.Text(fmt.Sprintf(a.Tr("其余 %d 台解析服务器已折叠", "+%d more resolvers"), len(report.DNSLeak.Servers)-limit)).
+				Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtlest))
+		}
+	})
+
+	// IPv6 Leak row
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(a.Tr("IPv6 泄露", "IPv6 Leak")).Style(s.FontSize(ts.SM), s.TextColor(p.Foreground), s.Grow(1))
+			switch report.IPv6Leak.Status {
+			case diagnostics.LeakSafe:
+				if report.IPv6Leak.ProxyIP != "" {
+					ui.Text(a.Tr("代理出口正常", "Proxied")).Tooltip(report.IPv6Leak.ProxyIP).Style(s.FontSize(ts.SM), s.TextColor(p.Success))
+				} else {
+					ui.Text(a.Tr("无直连暴露", "No leak")).Style(s.FontSize(ts.SM), s.TextColor(p.Success))
+				}
+			case diagnostics.LeakDetected:
+				ui.Text(a.Tr("存在直连 IPv6", "Direct IPv6 exposed")).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Warning))
+			default:
+				ui.Text(a.Tr("未检测", "Not checked")).Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
+			}
+		})
+		if report.IPv6Leak.Status == diagnostics.LeakDetected && report.IPv6Leak.DirectIP != "" {
+			hint := a.Tr("直连地址 ", "Direct ") + report.IPv6Leak.DirectIP
+			if !a.SettingsData.TUNEnabled {
+				hint += a.Tr("（未开 TUN，绕过系统代理的应用可能直连）", " (TUN off; non-proxy apps may bypass)")
+			}
+			ui.Text(hint).Style(monoSub)
+		} else if report.IPv6Leak.ProxyIP != "" {
+			ui.Text(a.Tr("出口地址 ", "Exit ") + report.IPv6Leak.ProxyIP).Style(monoSub)
+		}
+	})
 }

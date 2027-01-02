@@ -36,6 +36,8 @@ type Report struct {
 	IP        string
 	Quality   IPQuality
 	IPError   error
+	DNSLeak   DNSLeakResult
+	IPv6Leak  IPv6LeakResult
 	Services  []ServiceResult
 	CheckedAt time.Time
 }
@@ -57,11 +59,18 @@ func (c *Checker) Check(ctx context.Context, proxy *url.URL) Report {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	defer client.CloseIdleConnections()
-	return c.check(ctx, client)
+	probes := defaultLeakProbes()
+	defer probes.close()
+	return c.checkWithProbes(ctx, client, &probes)
 }
 
 func (c *Checker) check(ctx context.Context, client *http.Client) Report {
+	return c.checkWithProbes(ctx, client, nil)
+}
+
+func (c *Checker) checkWithProbes(ctx context.Context, client *http.Client, probes *leakProbes) Report {
 	report := Report{Services: make([]ServiceResult, len(services))}
+	var dnsRaw dnsLeakRaw
 	var workers sync.WaitGroup
 	for i, service := range services {
 		workers.Go(func() {
@@ -76,8 +85,23 @@ func (c *Checker) check(ctx context.Context, client *http.Client) Report {
 			report.Services[i] = result
 		})
 	}
+	if probes != nil {
+		if probes.directIPv6 != nil {
+			workers.Go(func() {
+				report.IPv6Leak = checkIPv6Leak(ctx, client, probes.directIPv6)
+			})
+		}
+		if probes.lookupHost != nil {
+			workers.Go(func() {
+				dnsRaw = runDNSLeakProbe(ctx, client, probes.lookupHost, probes.settleDelay)
+			})
+		}
+	}
 	report.IP, report.Quality, report.IPError = c.lookup(ctx, client)
 	workers.Wait()
+	if probes != nil && probes.lookupHost != nil {
+		report.DNSLeak = evaluateDNSLeak(dnsRaw, report.Quality.Location.Country)
+	}
 	report.CheckedAt = time.Now()
 	return report
 }
