@@ -2,6 +2,7 @@ package components
 
 import (
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -140,5 +141,82 @@ func TestFieldWritesUserEditsAndFollowsTheState(t *testing.T) {
 	}
 	if len(seen) != 1 {
 		t.Fatalf("the state's own change should not call onChange: %v", seen)
+	}
+}
+
+func TestSegmentedKeepsAllLabelsVisibleWhileSliding(t *testing.T) {
+	p := theme.Colors()
+	ts := theme.Scale(14)
+	sel := ui.NewSignal(0)
+	labels := []string{"跟随配置", "fake-ip", "redir-host"}
+
+	tester := ui.NewTester(func() {
+		ui.Current().SetThemes(theme.BuildUIThemes(14))
+		ui.Box().Style(s.Padding(16), s.Background(p.Card)).Children(func() {
+			Segmented(p, ts, sel, labels)
+		})
+	}, 360, 80)
+	tester.Frame()
+
+	inkAt := func(lbl string) int {
+		r, ok := tester.Find(lbl)
+		if !ok {
+			t.Fatalf("missing segment %q", lbl)
+		}
+		img := tester.Image()
+		n := 0
+		for y := int(r.Y) + 3; y < int(r.Y+r.H)-3; y++ {
+			for x := int(r.X) + 4; x < int(r.X+r.W)-4; x++ {
+				c := img.RGBAAt(x, y)
+				if c.R < 160 && c.G < 160 && c.B < 160 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	initBounds := make(map[string]ui.Rect, len(labels))
+	for _, lbl := range labels {
+		r, ok := tester.Find(lbl)
+		if !ok {
+			t.Fatalf("missing segment %q", lbl)
+		}
+		initBounds[lbl] = r
+	}
+
+	// Measure each label's settled unchecked ink baseline.
+	uncheckedInk := make(map[string]int, len(labels))
+	for i, lbl := range labels {
+		other := (i + 1) % len(labels)
+		sel.Set(other)
+		tester.Advance(500 * time.Millisecond)
+		uncheckedInk[lbl] = inkAt(lbl)
+		if uncheckedInk[lbl] == 0 {
+			t.Fatalf("expected visible unchecked baseline ink for %q", lbl)
+		}
+	}
+	sel.Set(0)
+	tester.Advance(500 * time.Millisecond)
+
+	for _, target := range []string{"fake-ip", "redir-host", "跟随配置", "redir-host", "fake-ip", "跟随配置"} {
+		if err := tester.Click(target); err != nil {
+			t.Fatalf("Click(%q): %v", target, err)
+		}
+		for f := 0; f < 10; f++ {
+			for _, lbl := range labels {
+				r, _ := tester.Find(lbl)
+				if r.X != initBounds[lbl].X || r.W != initBounds[lbl].W {
+					t.Errorf("switching to %q frame %d: %q shifted/resized from %+v to %+v", target, f, lbl, initBounds[lbl], r)
+				}
+				if ink := inkAt(lbl); ink < uncheckedInk[lbl]*3/4 {
+					t.Errorf("switching to %q frame %d: %q text occluded/lost (ink=%d, uncheckedBaseline=%d)", target, f, lbl, ink, uncheckedInk[lbl])
+				}
+			}
+			tester.Advance(16 * time.Millisecond)
+		}
+		tester.Advance(400 * time.Millisecond)
+	}
+	if u, w, e := tester.Untracked(), tester.OwnedWrites(), tester.StaticEffects(); len(u)+len(w)+len(e) > 0 {
+		t.Errorf("reactive issues: untracked=%v ownedWrites=%v staticEffects=%v", u, w, e)
 	}
 }

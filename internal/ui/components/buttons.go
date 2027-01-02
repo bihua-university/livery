@@ -171,8 +171,9 @@ func SegmentedFunc(p theme.Palette, ts theme.TypeScale, selected *ui.Signal[int]
 				s.FontSize(ts.SM),
 				s.FontWeight(s.Medium),
 				s.TextColor(p.ForegroundSubtle),
+				s.ZIndex(1),
 				s.Hover(s.TextColor(p.Foreground)),
-				s.Checked(s.Background(s.Transparent), s.TextColor(p.Foreground), s.FontWeight(s.Semibold)),
+				s.Checked(s.ZIndex(0), s.Background(s.Transparent), s.TextColor(p.Foreground)),
 			).Label(lbl).Children(func() {
 				ui.Show(func() bool { return selected.Get() == i }, func() {
 					ui.Box().Style(pill)
