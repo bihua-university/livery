@@ -221,6 +221,7 @@ type AppSettings struct {
 	DelayTestURL       string   `json:"delay_test_url"`
 	DelayTestTimeoutMs int      `json:"delay_test_timeout_ms"`
 	HideTimedOutNodes  bool     `json:"hide_timed_out_nodes,omitempty"`
+	ProxyNodeColumns   int      `json:"proxy_node_columns,omitempty"` // 1 (default) or 2
 	TCPConcurrent      *bool    `json:"tcp_concurrent,omitempty"`
 	IPv6               *bool    `json:"ipv6,omitempty"`
 	GeoDataLoader      string   `json:"geodata_loader,omitempty"`
@@ -319,6 +320,14 @@ const (
 	DefaultMMDBURL    = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb"
 	DefaultASNURL     = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb"
 )
+
+// NormalizeProxyNodeColumns returns 2 for two-column proxy node layout and 1 otherwise.
+func NormalizeProxyNodeColumns(n int) int {
+	if n == 2 {
+		return 2
+	}
+	return 1
+}
 
 // DefaultSettings returns sane default client settings for Mihomo.
 func DefaultSettings() AppSettings {

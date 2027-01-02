@@ -185,6 +185,49 @@ func SegmentedFunc(p theme.Palette, ts theme.TypeScale, selected *ui.Signal[int]
 	return seg.Group
 }
 
+// IconSegmentOption pairs an icon with its accessible label and tooltip in SegmentedIcons.
+type IconSegmentOption struct {
+	Icon  *ui.SVG
+	Label string
+}
+
+// SegmentedIcons renders a compact icon-only segmented control with a sliding active pill.
+func SegmentedIcons(p theme.Palette, selected *ui.Signal[int], opts []IconSegmentOption) ui.Element {
+	seg := ui.SegmentedBase(selected)
+	pill := newSlidingPill(s.Of(
+		s.Radius(theme.RadiusMD),
+		s.Background(p.TabActive),
+		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)}),
+	))
+	seg.Group.Style(
+		s.Background(p.Tab),
+		s.Radius(theme.RadiusLG),
+		s.Padding(3),
+		s.Gap(2),
+	).Children(func() {
+		for i, opt := range opts {
+			seg.Segment().Style(
+				s.Width(26),
+				s.Height(24),
+				s.Justify(s.Center),
+				s.Align(s.Center),
+				s.Radius(theme.RadiusMD),
+				s.Cursor(s.CursorPointer),
+				s.TextColor(p.ForegroundSubtle),
+				s.ZIndex(1),
+				s.Hover(s.TextColor(p.Foreground)),
+				s.Checked(s.ZIndex(0), s.Background(s.Transparent), s.TextColor(p.Foreground)),
+			).Label(opt.Label).Tooltip(opt.Label).Children(func() {
+				ui.Show(func() bool { return selected.Get() == i }, func() {
+					ui.Box().Style(pill)
+				})
+				ui.Icon(opt.Icon).Style(s.FontSize(13))
+			})
+		}
+	})
+	return seg.Group
+}
+
 // EqualSegments is the style of a segmented control of n segments filling its width, each as
 // wide as the others.
 func EqualSegments(n int) s.Attr {

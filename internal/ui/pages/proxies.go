@@ -110,15 +110,15 @@ func ProxiesWith(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.TypeSc
 }
 
 func proxiesToolbar(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.TypeScale) {
-	ui.Row().Style(toolbarStyle).Children(func() {
+	ui.Row().Style(toolbarStyle, s.Gap(8)).Children(func() {
 		components.SegmentedValue(a, p, ts, live(a, func() model.ProxyMode { return a.SettingsData.ProxyMode }), []components.SegmentOption[model.ProxyMode]{
 			{Value: model.ModeRule, Label: a.Tr("规则模式", "Rule")},
 			{Value: model.ModeGlobal, Label: a.Tr("全局模式", "Global")},
 			{Value: model.ModeDirect, Label: a.Tr("直连模式", "Direct")},
 		}, a.SetProxyMode).Key("px-mode-seg")
 
-		components.SearchField(pst.Search, a.Tr("搜索分组、节点或协议...", "Search groups or nodes...")).
-			Key("proxy-search").Style(s.Width(220), s.Height(30))
+		components.SearchField(pst.Search, a.Tr("搜索节点或分组...", "Search nodes or groups...")).
+			Key("proxy-search").Style(s.Width(188), s.Height(30))
 
 		components.Segmented(p, ts, pst.Sort, []string{a.Tr("默认", "Default"), a.Tr("延迟", "Latency"), a.Tr("名称", "Name")}).
 			Key("px-sort-seg")
@@ -134,6 +134,23 @@ func proxiesToolbar(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.Typ
 		ui.Spacer()
 
 		ui.Show(live(a, func() bool { return a.CoreInfo.Status == model.CoreRunning && len(a.Groups) > 0 }), func() {
+			layoutIdx := components.Mirror(a, func() int {
+				if model.NormalizeProxyNodeColumns(a.SettingsData.ProxyNodeColumns) == 2 {
+					return 1
+				}
+				return 0
+			})
+			components.SegmentedIcons(p, layoutIdx, []components.IconSegmentOption{
+				{Icon: icons.LayoutSingle, Label: a.Tr("单列布局", "Single Column")},
+				{Icon: icons.LayoutGrid, Label: a.Tr("双列布局", "Two Columns")},
+			}).Key("px-layout-seg").OnChange(a.Act(func() {
+				cols := 1
+				if layoutIdx.Peek() == 1 {
+					cols = 2
+				}
+				a.SetProxyNodeColumns(cols)
+			}))
+
 			allExpanded := func() bool {
 				for _, g := range a.Groups {
 					if !a.IsGroupExpanded(g.Name) {
@@ -226,6 +243,11 @@ var groupPanelMotion = s.Of(
 // chevronMotion turns a group's chevron as it opens and closes.
 var chevronMotion = ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}, Pose: true})
 
+var (
+	proxyTracks1 = s.Repeat(1, s.Fr(1))
+	proxyTracks2 = s.Repeat(2, s.Fr(1))
+)
+
 // proxyStyles holds pre-built style bundles shared across all proxy group sections and node rows.
 type proxyStyles struct {
 	header        s.Attr
@@ -246,6 +268,7 @@ type proxyStyles struct {
 func newProxyStyles(p theme.Palette, ts theme.TypeScale) proxyStyles {
 	rowBase := s.Of(
 		s.Width(s.Fill),
+		s.MinWidth(0),
 		s.Padding(9, 12),
 		s.Gap(12),
 		s.Justify(s.Start),
@@ -256,8 +279,8 @@ func newProxyStyles(p theme.Palette, ts theme.TypeScale) proxyStyles {
 	return proxyStyles{
 		header: s.Of(
 			s.Width(s.Fill),
-			s.Padding(7, 12),
-			s.Gap(12),
+			s.Padding(8, 10),
+			s.Gap(8),
 			s.Justify(s.Start),
 			s.Radius(theme.RadiusLG),
 			s.Cursor(s.CursorPointer),
@@ -271,7 +294,7 @@ func newProxyStyles(p theme.Palette, ts theme.TypeScale) proxyStyles {
 			s.Hover(s.Background(p.SurfaceHover)),
 		),
 		chevronWrap: s.Of(
-			s.Width(26), s.Height(18),
+			s.Width(18), s.Height(18),
 			s.NoShrink(true),
 			s.Align(s.Center), s.Justify(s.Center),
 		),
@@ -385,11 +408,11 @@ func proxyGroupSection(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.
 		})
 
 		ui.Show(expanded, func() {
+			twoCol := live(a, func() bool { return model.NormalizeProxyNodeColumns(a.SettingsData.ProxyNodeColumns) == 2 })
 			ui.Column().Key("grp-body-"+gName).Style(
 				s.NoShrink(true),
 				s.Width(s.Fill),
-				s.Padding(4, 0, 18, 0),
-				s.Gap(2),
+				s.Padding(4, 0, 20, 24),
 				groupPanelMotion,
 			).Children(func() {
 				tiles := live(a, func() []nodeTile { return groupTiles(a, pst, group(), e.groupMatches) })
@@ -399,8 +422,25 @@ func proxyGroupSection(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.
 							Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
 					})
 				}, func() {
-					ui.For(tiles, func(t nodeTile) string { return t.node.Name }, func(t nodeTile) {
-						proxyNodeRow(a, p, ts, st, gName, t)
+					ui.Box().Key("grp-grid-"+gName).Style(
+						s.Width(s.Fill),
+						s.Columns(func() s.TrackList {
+							if twoCol() {
+								return proxyTracks2
+							}
+							return proxyTracks1
+						}),
+						s.GapX(16),
+						s.GapY(func() float32 {
+							if twoCol() {
+								return 4
+							}
+							return 2
+						}),
+					).Children(func() {
+						ui.For(tiles, func(t nodeTile) string { return t.node.Name }, func(t nodeTile) {
+							proxyNodeRow(a, p, ts, st, gName, t)
+						})
 					})
 				})
 			})

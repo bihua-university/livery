@@ -134,6 +134,7 @@ type proxyState struct {
 	Nodes          map[string]model.ProxyNode
 	SelectedGroup  string
 	ExpandedGroups map[string]bool
+	proxyColsWant  atomic.Int32
 }
 
 // rulesState holds lazily loaded routing rules (populated only while Page == PageRules).
@@ -2256,6 +2257,31 @@ func (a *App) FindProfile(id string) (model.Profile, bool) {
 		}
 	}
 	return model.Profile{}, false
+}
+
+// SetProxyNodeColumns switches the Proxies page node list between 1 and 2 columns
+// and persists the choice asynchronously without restarting the core.
+func (a *App) SetProxyNodeColumns(cols int) {
+	cols = model.NormalizeProxyNodeColumns(cols)
+	if model.NormalizeProxyNodeColumns(a.SettingsData.ProxyNodeColumns) == cols {
+		return
+	}
+	prev := a.SettingsData.ProxyNodeColumns
+	a.SettingsData.ProxyNodeColumns = cols
+	a.proxyColsWant.Store(int32(cols))
+	go func() {
+		err := a.PM.UpdateSettings(func(s *model.AppSettings) {
+			s.ProxyNodeColumns = int(a.proxyColsWant.Load())
+		})
+		if err != nil {
+			a.UpdateUI(func() {
+				if int(a.proxyColsWant.Load()) == cols {
+					a.SettingsData.ProxyNodeColumns = prev
+				}
+				a.Notify(a.Tr("保存设置失败：", "Could not save settings: ") + err.Error())
+			})
+		}
+	}()
 }
 
 // SavePreference applies the same field edit to disk and the UI, preserving

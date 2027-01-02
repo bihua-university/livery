@@ -257,3 +257,90 @@ func TestFallbackGroupCanPinAndUnpinNodeInMihomo(t *testing.T) {
 		t.Fatalf("expected Fixed cleared after unpin, got %+v", a.Groups[0])
 	}
 }
+
+func TestProxiesToggleSingleAndTwoColumnLayout(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	isolateTestPorts(t, pm)
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+	a.CoreInfo.Status = model.CoreRunning
+	a.ExpandedGroups = map[string]bool{"Primary": true}
+	a.Groups = []model.ProxyGroup{
+		{Name: "Primary", Type: "Selector", Now: "NodeA", All: []string{"NodeA", "NodeB", "NodeC", "NodeD"}},
+	}
+	a.Nodes = map[string]model.ProxyNode{
+		"NodeA": {Name: "NodeA", Type: "Trojan", Delay: 40},
+		"NodeB": {Name: "NodeB", Type: "VLESS", Delay: 65},
+		"NodeC": {Name: "NodeC", Type: "Hysteria2", Delay: 88},
+		"NodeD": {Name: "NodeD", Type: "Shadowsocks", Delay: 120},
+	}
+
+	tester := pageTester(a, Proxies, 1000, 700)
+
+	// Default 1-column layout: child nodes are indented under the group header and stack vertically.
+	// (NodeA also appears in the group header subtitle because it is active.)
+	rHdr, okHdr := tester.Find("Primary")
+	rB, okB := tester.Find("NodeB")
+	rC, okC := tester.Find("NodeC")
+	if !okHdr || !okB || !okC {
+		t.Fatalf("expected Primary, NodeB, and NodeC bounds in 1-column mode, okHdr=%v okB=%v okC=%v", okHdr, okB, okC)
+	}
+	if rB.X <= rHdr.X {
+		t.Fatalf("expected child node rows to be indented under group header: hdr=%+v NodeB=%+v", rHdr, rB)
+	}
+	if rC.Y <= rB.Y || rC.X != rB.X {
+		t.Fatalf("expected vertical stack in 1-column mode: NodeB=%+v NodeC=%+v", rB, rC)
+	}
+
+	// Switch to 2-column layout: NodeB sits at row 1 col 2; NodeC and NodeD share row 2 side-by-side.
+	if err := tester.Click("双列布局"); err != nil {
+		t.Fatalf("Click(双列布局): %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	rB2, _ := tester.Find("NodeB")
+	rC2, _ := tester.Find("NodeC")
+	rD2, _ := tester.Find("NodeD")
+	if rC2.Y != rD2.Y || rD2.X <= rC2.X {
+		t.Fatalf("expected NodeC and NodeD side-by-side in 2-column mode: NodeC=%+v NodeD=%+v", rC2, rD2)
+	}
+	if rC2.Y <= rB2.Y || rB2.X != rD2.X {
+		t.Fatalf("expected NodeB in row 1 col 2 above NodeD in 2-column mode: NodeB=%+v NodeC=%+v NodeD=%+v", rB2, rC2, rD2)
+	}
+	if a.SettingsData.ProxyNodeColumns != 2 {
+		t.Fatalf("SettingsData.ProxyNodeColumns = %d, want 2", a.SettingsData.ProxyNodeColumns)
+	}
+
+	// Wait for async persistence to settings.json.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && pm.Settings().ProxyNodeColumns != 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := pm.Settings().ProxyNodeColumns; got != 2 {
+		t.Fatalf("persisted ProxyNodeColumns = %d, want 2", got)
+	}
+
+	// Switch back to 1-column layout.
+	if err := tester.Click("单列布局"); err != nil {
+		t.Fatalf("Click(单列布局): %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	rB1, _ := tester.Find("NodeB")
+	rC1, _ := tester.Find("NodeC")
+	if rC1.Y <= rB1.Y || rC1.X != rB1.X {
+		t.Fatalf("expected vertical stack restored in 1-column mode: NodeB=%+v NodeC=%+v", rB1, rC1)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && pm.Settings().ProxyNodeColumns != 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := pm.Settings().ProxyNodeColumns; got != 1 {
+		t.Fatalf("persisted ProxyNodeColumns = %d, want 1", got)
+	}
+
+	assertCleanReactiveState(t, tester)
+}
