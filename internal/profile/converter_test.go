@@ -99,3 +99,58 @@ func TestAppendUniqueStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSSURIEdgeCases(t *testing.T) {
+	legacySpecial := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:p@ss:word@[2001:db8::1]:8388"))
+	sipSlash := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:??/?")) // contains '/' in standard base64
+
+	cases := []struct {
+		name     string
+		uri      string
+		wantHost string
+		wantPort int
+		wantMeth string
+		wantPass string
+		wantName string
+	}{
+		{
+			name:     "uppercase legacy IPv6 with @ and : in password and plugin query",
+			uri:      "SS://" + legacySpecial + "/?plugin=obfs-local#Legacy%20V6",
+			wantHost: "2001:db8::1",
+			wantPort: 8388,
+			wantMeth: "aes-256-gcm",
+			wantPass: "p@ss:word",
+			wantName: "Legacy V6",
+		},
+		{
+			name:     "SIP002 standard base64 userinfo containing slash",
+			uri:      "ss://" + sipSlash + "@1.2.3.4:8388#SlashB64",
+			wantHost: "1.2.3.4",
+			wantPort: 8388,
+			wantMeth: "aes-256-gcm",
+			wantPass: "??/?",
+			wantName: "SlashB64",
+		},
+		{
+			name:     "SIP002 IPv6 plain method:password",
+			uri:      "ss://chacha20-ietf-poly1305:sec%40ret@[2001:db8::2]:443#V6Plain",
+			wantHost: "2001:db8::2",
+			wantPort: 443,
+			wantMeth: "chacha20-ietf-poly1305",
+			wantPass: "sec@ret",
+			wantName: "V6Plain",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := parseShareURI(tc.uri)
+			if !ok {
+				t.Fatalf("parseShareURI(%q) failed", tc.uri)
+			}
+			if got["server"] != tc.wantHost || got["port"] != tc.wantPort || got["cipher"] != tc.wantMeth || got["password"] != tc.wantPass || got["name"] != tc.wantName {
+				t.Fatalf("unexpected parsed SS proxy: got %+v", got)
+			}
+		})
+	}
+}

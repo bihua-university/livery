@@ -3,6 +3,7 @@ package profile
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -305,37 +306,59 @@ func parseTrojanURI(raw string) (map[string]any, bool) {
 }
 
 func parseSSURI(raw string) (map[string]any, bool) {
-	u, err := url.Parse(raw)
-	if err != nil {
+	if len(raw) < 5 || !strings.EqualFold(raw[:5], "ss://") {
 		return nil, false
 	}
-	name := u.Fragment
-	host := u.Hostname()
-	portStr := u.Port()
-	var method, password string
+	body := raw[5:]
+	var name string
+	if idx := strings.IndexByte(body, '#'); idx >= 0 {
+		frag := body[idx+1:]
+		if unesc, err := url.QueryUnescape(frag); err == nil {
+			name = unesc
+		} else {
+			name = frag
+		}
+		body = body[:idx]
+	}
+	if idx := strings.IndexByte(body, '?'); idx >= 0 {
+		body = body[:idx]
+	}
+	body = strings.TrimRight(body, "/")
 
-	if u.User != nil && u.User.Username() != "" {
-		if pw, hasPW := u.User.Password(); hasPW {
-			method = u.User.Username()
-			password = pw
-		} else if dec, ok := decodeBase64Flexible(u.User.Username()); ok {
-			if m, p, found := strings.Cut(dec, ":"); found {
-				method, password = m, p
+	var host, portStr, method, password string
+	if at := strings.LastIndexByte(body, '@'); at >= 0 {
+		// SIP002: userinfo@host:port (userinfo may be standard/URL base64 or method:password).
+		userInfo := body[:at]
+		hostPort := strings.TrimRight(body[at+1:], "/")
+		h, p, err := net.SplitHostPort(hostPort)
+		if err != nil {
+			return nil, false
+		}
+		host, portStr = h, p
+
+		if !strings.Contains(userInfo, ":") {
+			if dec, ok := decodeBase64Flexible(userInfo); ok {
+				if m, pw, found := strings.Cut(dec, ":"); found {
+					method, password = m, pw
+				}
 			}
 		}
-	} else {
-		// SIP002 legacy base64(method:password@host:port)
-		body := strings.TrimPrefix(raw, "ss://")
-		if idx := strings.Index(body, "#"); idx >= 0 {
-			name, _ = url.QueryUnescape(body[idx+1:])
-			body = body[:idx]
+		if method == "" {
+			unesc := userInfo
+			if u, err := url.PathUnescape(userInfo); err == nil {
+				unesc = u
+			}
+			if m, pw, found := strings.Cut(unesc, ":"); found {
+				method, password = m, pw
+			}
 		}
-		if dec, ok := decodeBase64Flexible(body); ok {
-			if creds, hostPort, found := strings.Cut(dec, "@"); found {
-				method, password, _ = strings.Cut(creds, ":")
-				if h, p, ok2 := strings.Cut(hostPort, ":"); ok2 {
-					host, portStr = h, p
-				}
+	} else if dec, ok := decodeBase64Flexible(body); ok {
+		// Legacy: base64(method:password@host:port).
+		if at := strings.LastIndexByte(dec, '@'); at >= 0 {
+			creds, hostPort := dec[:at], strings.TrimRight(dec[at+1:], "/")
+			method, password, _ = strings.Cut(creds, ":")
+			if h, p, err := net.SplitHostPort(hostPort); err == nil {
+				host, portStr = h, p
 			}
 		}
 	}
