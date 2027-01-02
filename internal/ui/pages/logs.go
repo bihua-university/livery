@@ -94,8 +94,7 @@ func LogsWith(a *app.App, lst *LogsState, p theme.Palette, ts theme.TypeScale) {
 				"Debug",
 			}).Key("log-lvl-seg")
 
-			ui.SearchField(lst.Search).
-				Placeholder(a.Tr("过滤日志关键字...", "Filter logs...")).
+			components.SearchField(lst.Search, a.Tr("过滤日志关键字...", "Filter logs...")).
 				Key("log-search").Style(s.Width(220))
 
 			ui.Spacer()

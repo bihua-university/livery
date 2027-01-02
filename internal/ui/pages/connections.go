@@ -68,8 +68,7 @@ func ConnectionsWith(a *app.App, cst *ConnectionsState, p theme.Palette, ts them
 				live(a, func() string { return fmt.Sprintf("%s (%d)", a.Tr("已关闭", "Closed"), len(a.ClosedConns)) }),
 			}).Key("conn-tab-seg")
 
-			ui.SearchField(cst.Search).
-				Placeholder(a.Tr("搜索域名、IP、规则或链...", "Filter host, IP, rule, chain...")).
+			components.SearchField(cst.Search, a.Tr("搜索域名、IP、规则或链...", "Filter host, IP, rule, chain...")).
 				Key("conn-search").Style(s.Width(260))
 
 			ui.Spacer()

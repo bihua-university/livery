@@ -132,8 +132,8 @@ func TestSettingsUWPLoopbackFilterBatchSaveAndCancel(t *testing.T) {
 	if tester.HasText("ChatGPT") || !tester.HasText("Microsoft Store") || !tester.HasText("Xbox") {
 		t.Fatalf("search filter failed, texts: %v", tester.Texts())
 	}
-	if err := tester.Click("全选当前列表"); err != nil {
-		t.Fatalf("Click(全选当前列表): %v", err)
+	if err := tester.Click("全选"); err != nil {
+		t.Fatalf("Click(全选): %v", err)
 	}
 	tester.Frame()
 	if !tester.HasText("已豁免 3 / 3") || !tester.HasText("有未保存修改") {

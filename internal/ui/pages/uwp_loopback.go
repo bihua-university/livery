@@ -249,12 +249,11 @@ func uwpLoopbackModal(a *app.App, st *UWPLoopbackState, p theme.Palette, ts them
 			}).Style(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 		})
 
-		// Toolbar: search input, filter segmented control, and scoped batch actions.
+		// Toolbar: search input and filter segmented control.
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.SearchField(st.Search).
-				Placeholder(a.Tr("搜索应用名或包名...", "Search app or package...")).
+			components.SearchField(st.Search, a.Tr("搜索应用名或包名...", "Search app or package...")).
 				Key("uwp-search").
-				Style(s.Grow(1), s.MinWidth(160), s.Height(28))
+				Style(s.Grow(1), s.MinWidth(160), s.Height(32), s.Background(p.Panel))
 
 			components.Segmented(p, ts, st.Filter, []string{
 				a.Tr("全部", "All"),
@@ -278,10 +277,10 @@ func uwpLoopbackModal(a *app.App, st *UWPLoopbackState, p theme.Palette, ts them
 						ui.Text(label).Style(s.FontSize(ts.XS), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
 					})
 			}
-			batchBtn("uwp-select-all", a.Tr("全选当前列表", "Select Visible"), func() {
+			batchBtn("uwp-select-all", a.Tr("全选", "Select All"), func() {
 				st.setMany(filtered.Peek(), true)
 			})
-			batchBtn("uwp-clear-all", a.Tr("取消当前列表", "Clear Visible"), func() {
+			batchBtn("uwp-clear-all", a.Tr("全不选", "Clear All"), func() {
 				st.setMany(filtered.Peek(), false)
 			})
 			ui.Spacer()
@@ -310,14 +309,11 @@ func uwpLoopbackModal(a *app.App, st *UWPLoopbackState, p theme.Palette, ts them
 			})
 		})
 
-		// Virtualized container list inside a single hairline frame.
+		// Virtualized container list directly on the modal surface, bounded by subtle hairlines.
+		ui.Divider()
 		ui.Box().Style(
 			s.Width(s.Fill),
-			s.Height(324),
-			s.Radius(theme.RadiusXL),
-			s.BorderWidth(1),
-			s.BorderColor(p.Border),
-			s.Background(p.Surface),
+			s.Height(322),
 			s.Overflow(s.Clip),
 		).Children(func() {
 			ui.DynamicOn(func() uwpListViewKind {
@@ -354,6 +350,7 @@ func uwpLoopbackModal(a *app.App, st *UWPLoopbackState, p theme.Palette, ts them
 				}
 			})
 		})
+		ui.Divider()
 
 		// Footer: UAC hint on left, Cancel + Save on right.
 		components.ModalActions(func() {
@@ -386,10 +383,11 @@ func uwpAppList(st *UWPLoopbackState, p theme.Palette, ts theme.TypeScale, items
 	rowStyle := s.Of(
 		s.Width(s.Fill),
 		s.Height(46),
-		s.Padding(0, 12),
+		s.Padding(0, 8),
 		s.Gap(10),
 		s.Align(s.Center),
-		s.Hover(s.Background(p.SurfaceHover)),
+		s.Radius(theme.RadiusLG),
+		s.Hover(s.Background(canvasRowHover)),
 	)
 	nameStyle := s.Of(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
 	pkgStyle := s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))

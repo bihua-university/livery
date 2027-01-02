@@ -117,8 +117,7 @@ func proxiesToolbar(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.Typ
 			{Value: model.ModeDirect, Label: a.Tr("直连模式", "Direct")},
 		}, a.SetProxyMode).Key("px-mode-seg")
 
-		ui.SearchField(pst.Search).
-			Placeholder(a.Tr("搜索分组、节点或协议...", "Search groups or nodes...")).
+		components.SearchField(pst.Search, a.Tr("搜索分组、节点或协议...", "Search groups or nodes...")).
 			Key("proxy-search").Style(s.Width(220), s.Height(30))
 
 		components.Segmented(p, ts, pst.Sort, []string{a.Tr("默认", "Default"), a.Tr("延迟", "Latency"), a.Tr("名称", "Name")}).

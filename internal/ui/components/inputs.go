@@ -1,11 +1,45 @@
 package components
 
 import (
+	"sync"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/bihua-university/livery/internal/theme"
 )
+
+var (
+	inputBorderIdle    = s.LightDark(s.RGBA(13, 13, 13, 0.12), s.RGBA(255, 255, 255, 0.12))
+	inputBorderHover   = s.LightDark(s.RGBA(13, 13, 13, 0.18), s.RGBA(255, 255, 255, 0.18))
+	inputBorderFocused = s.LightDark(s.RGBA(13, 13, 13, 0.24), s.RGBA(255, 255, 255, 0.22))
+)
+
+var textFieldBaseStyle = sync.OnceValue(func() s.Attr {
+	p := theme.Colors()
+	return s.Of(
+		s.MinHeight(32),
+		s.MinWidth(80),
+		s.Padding(4, 12),
+		s.Radius(theme.RadiusLG),
+		s.Overflow(s.Clip),
+		s.Background(p.Input),
+		s.BorderWidth(0.5),
+		s.BorderColor(inputBorderIdle),
+		s.Cursor(s.CursorText),
+		s.Hover(s.BorderColor(inputBorderHover)),
+		s.Focused(s.BorderColor(inputBorderFocused)),
+		s.Invalid(s.BorderColor(p.Destructive)),
+		s.Disabled(s.Cursor(s.CursorDefault)),
+	)
+})
+
+var searchFieldBaseStyle = sync.OnceValue(func() s.Attr {
+	return s.Of(
+		textFieldBaseStyle(),
+		s.Padding(4, 26, 4, 30),
+	)
+})
 
 // Toggle renders a capsule switch matching the blue active / white circular thumb style.
 func Toggle(p theme.Palette, on *ui.Signal[bool]) ui.Element {
@@ -53,11 +87,22 @@ func toggleTrack(el ui.Element, p theme.Palette, on *ui.Signal[bool], w, h float
 // TextField renders a single-line text input directly bound to a local MyGo signal.
 func TextField(sig *ui.Signal[string], placeholder string, onSubmit func()) *ui.TextInputElement {
 	in := ui.TextInput(sig)
+	in.BaseStyle(textFieldBaseStyle())
 	if placeholder != "" {
 		in = in.Placeholder(placeholder)
 	}
 	if onSubmit != nil {
 		in = in.OnSubmit(onSubmit)
+	}
+	return in
+}
+
+// SearchField renders a single-line search input directly bound to a local MyGo signal.
+func SearchField(sig *ui.Signal[string], placeholder string) *ui.TextInputElement {
+	in := ui.SearchField(sig)
+	in.BaseStyle(searchFieldBaseStyle())
+	if placeholder != "" {
+		in = in.Placeholder(placeholder)
 	}
 	return in
 }
