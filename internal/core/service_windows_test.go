@@ -182,3 +182,49 @@ func TestWindowsServiceBackendNamedPipeRoundTrip(t *testing.T) {
 		t.Fatalf("expected Stopped=true after session.Stop, got %+v", exit)
 	}
 }
+
+func TestWindowsServiceBackendCancelUnblocksStalledPipe(t *testing.T) {
+	pipeName := fmt.Sprintf(`\\.\pipe\livery-service-cancel-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	backend := &windowsServiceBackend{pipeName: pipeName}
+
+	release := make(chan struct{})
+	defer close(release)
+	for range 2 {
+		h := createTestNamedPipe(t, pipeName)
+		go func(handle windows.Handle) {
+			ok, _, err := connectNamedPipe.Call(uintptr(handle), 0)
+			if ok == 0 && err != windows.Errno(535) {
+				_ = windows.CloseHandle(handle)
+				return
+			}
+			f := os.NewFile(uintptr(handle), pipeName)
+			defer func() {
+				_, _, _ = disconnectPipe.Call(uintptr(handle))
+				_ = f.Close()
+			}()
+			<-release
+		}(h)
+	}
+
+	// 1. Stalled StartCore unblocks promptly on context timeout.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel1()
+	t0 := time.Now()
+	if _, err := backend.StartCore(ctx1, ServiceStartRequest{BinaryPath: `C:\bin\mihomo.exe`, ConfigPath: `C:\data\runtime.yaml`}, nil); err == nil {
+		t.Fatal("expected StartCore to fail when pipe stalls")
+	}
+	if time.Since(t0) > 2*time.Second {
+		t.Fatalf("StartCore cancellation stalled for %v", time.Since(t0))
+	}
+
+	// 2. Stalled callControl unblocks promptly on context timeout.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel2()
+	t1 := time.Now()
+	if _, err := backend.callControl(ctx2, svcRequest{Op: "status"}); err == nil {
+		t.Fatal("expected callControl to fail when pipe stalls")
+	}
+	if time.Since(t1) > 2*time.Second {
+		t.Fatalf("callControl cancellation stalled for %v", time.Since(t1))
+	}
+}

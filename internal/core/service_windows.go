@@ -251,7 +251,9 @@ func (b *windowsServiceBackend) StartCore(
 		err  error
 	}
 	firstCh := make(chan firstResult, 1)
+	firstDone := make(chan struct{})
 	go func() {
+		defer close(firstDone)
 		if !scanner.Scan() {
 			err := scanner.Err()
 			if err == nil {
@@ -272,7 +274,7 @@ func (b *windowsServiceBackend) StartCore(
 	select {
 	case first = <-firstCh:
 	case <-ctx.Done():
-		_ = windows.CancelIoEx(handle, nil)
+		cancelPipeUntilDone(handle, firstDone)
 		<-firstCh
 		_ = file.Close()
 		return nil, ctx.Err()
@@ -376,13 +378,29 @@ func (s *windowsServiceSession) Stop() error {
 		return err
 	case <-time.After(1500 * time.Millisecond):
 	}
-	// Cancel any stuck blocking read before closing the handle.
-	_ = windows.CancelIoEx(s.handle, nil)
+	// Repeatedly cancel any stuck blocking read until the reader goroutine exits, then close.
+	cancelPipeUntilDone(s.handle, s.done)
 	s.closeOnce.Do(func() {
 		_ = s.file.Close()
 	})
 	<-s.done
 	return err
+}
+
+// cancelPipeUntilDone cancels pending synchronous pipe I/O on handle until done closes,
+// avoiding the TOCTOU window where a single CancelIoEx fires before ReadFile begins.
+func cancelPipeUntilDone(handle windows.Handle, done <-chan struct{}) {
+	_ = windows.CancelIoEx(handle, nil)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			_ = windows.CancelIoEx(handle, nil)
+		}
+	}
 }
 
 func (b *windowsServiceBackend) callControl(ctx context.Context, req svcRequest) (svcResponse, error) {
@@ -404,7 +422,7 @@ func (b *windowsServiceBackend) callControl(ctx context.Context, req svcRequest)
 		defer cancelWG.Done()
 		select {
 		case <-ctx.Done():
-			_ = windows.CancelIoEx(handle, nil)
+			cancelPipeUntilDone(handle, done)
 		case <-done:
 		}
 	}()
@@ -552,19 +570,21 @@ func runElevatedServiceHelper(ctx context.Context, exePath, subcommand string) e
 	}
 	defer windows.CloseHandle(sei.hProcess)
 
-	waitDone := make(chan error, 1)
-	go func() {
-		_, wErr := windows.WaitForSingleObject(sei.hProcess, windows.INFINITE)
-		waitDone <- wErr
-	}()
-
-	select {
-	case wErr := <-waitDone:
+	for {
+		st, wErr := windows.WaitForSingleObject(sei.hProcess, 100)
+		if st == windows.WAIT_OBJECT_0 {
+			break
+		}
+		if st == uint32(windows.WAIT_TIMEOUT) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			continue
+		}
 		if wErr != nil {
 			return wErr
 		}
-	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("unexpected wait status %d waiting for elevated service helper", st)
 	}
 
 	var exitCode uint32
