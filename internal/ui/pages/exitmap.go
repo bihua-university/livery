@@ -38,19 +38,10 @@ func ExitMap(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		exitMapToolbar(a, p, ts, routes, camera, moved)
 
 		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(12), s.Align(s.Stretch)).Children(func() {
-			ui.Column().Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.MinHeight(0),
-				s.Background(p.Card),
-				s.BorderWidth(1),
-				s.BorderColor(p.CardBorder),
-				s.Radius(theme.RadiusXL),
-				s.Overflow(s.Clip),
-			).Children(func() {
+			components.FlushCard(p, func() {
 				sc := exitMapCanvas(a, p, ts, "exit-map", routes, p.Card, false, camera, moved)
 				exitMapOverlays(a, p, ts, routes, sc)
-			})
+			}).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0))
 			exitMapList(a, p, ts, routes)
 		})
 	})
@@ -427,23 +418,9 @@ type selfShown struct {
 // exitMapList renders the card beside the map: each exit with its place, groups, latency and
 // rate, and under them where this device is.
 func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Memo[[]app.ExitRoute]) {
-	ui.Column().Style(
-		s.Width(292),
-		s.NoShrink(true),
-		s.MinHeight(0),
-		s.Background(p.Card),
-		s.BorderWidth(1),
-		s.BorderColor(p.CardBorder),
-		s.Radius(theme.RadiusXL),
-		s.Overflow(s.Clip),
-	).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.NoShrink(true),
-			s.Padding(12, 14, 6, 14),
-			s.Gap(8),
-		).Children(func() {
-			ui.Text(a.Tr("出口节点", "Exits")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+	components.ListCard(p, ts,
+		a.Tr("出口节点", "Exits"),
+		func() {
 			ui.Show(func() bool { return len(routes.Get()) > 0 }, func() {
 				ui.Text(func() string { return fmt.Sprintf("%d", len(routes.Get())) }).Style(
 					s.FontSize(ts.SM),
@@ -453,91 +430,92 @@ func exitMapList(a *app.App, p theme.Palette, ts theme.TypeScale, routes *ui.Mem
 					s.SingleLine(true),
 				)
 			})
-		})
-
-		ui.DynamicOn(func() exitListShown {
-			a.Track()
-			switch {
-			case a.CoreInfo.Status != model.CoreRunning:
-				return exitListStopped
-			case len(routes.Get()) == 0:
-				return exitListNone
-			}
-			return exitListRoutes
-		}, func(shown exitListShown) {
-			switch shown {
-			case exitListStopped:
-				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
-					coreStoppedState(a, p, ts, icons.Map, a.Tr("启动核心后显示流量去往的出口", "Start the core to see where traffic leaves"))
-				})
-			case exitListNone:
-				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
-					ui.DynamicOn(live(a, func() bool { return a.SettingsData.ProxyMode == model.ModeDirect }), func(direct bool) {
-						sub := a.Tr("当前没有策略组指向代理节点", "No proxy group points at a proxy node now")
-						if direct {
-							sub = a.Tr("直连模式下流量不经过代理出口", "In direct mode traffic leaves without a proxy")
-						}
-						components.EmptyState(p, ts, icons.Map, a.Tr("暂无代理出口", "No proxy exits"), sub, nil)
+		},
+		func() {
+			ui.DynamicOn(func() exitListShown {
+				a.Track()
+				switch {
+				case a.CoreInfo.Status != model.CoreRunning:
+					return exitListStopped
+				case len(routes.Get()) == 0:
+					return exitListNone
+				}
+				return exitListRoutes
+			}, func(shown exitListShown) {
+				switch shown {
+				case exitListStopped:
+					ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
+						coreStoppedState(a, p, ts, icons.Map, a.Tr("启动核心后显示流量去往的出口", "Start the core to see where traffic leaves"))
 					})
-				})
-			default:
-				rows := live(a, func() []exitRow {
-					rs := routes.Get()
-					out := make([]exitRow, len(rs))
-					for i, r := range rs {
-						node, ok := a.Nodes[r.Node]
-						if !ok {
-							node.Delay = -1
-						}
-						out[i] = exitRow{i, r, node.Delay, node.Testing}
-					}
-					return out
-				})
-				st := newExitRowStyles(p, ts)
-				ui.ScrollView().Key("exit-list").Style(s.Grow(1), s.MinHeight(0), s.Padding(2, 0, 6, 0)).Children(func() {
-					ui.For(rows, func(r exitRow) string { return r.route.Key }, func(r exitRow) {
-						exitMapRowStyled(a, p, ts, st, r)
+				case exitListNone:
+					ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
+						ui.DynamicOn(live(a, func() bool { return a.SettingsData.ProxyMode == model.ModeDirect }), func(direct bool) {
+							sub := a.Tr("当前没有策略组指向代理节点", "No proxy group points at a proxy node now")
+							if direct {
+								sub = a.Tr("直连模式下流量不经过代理出口", "In direct mode traffic leaves without a proxy")
+							}
+							components.EmptyState(p, ts, icons.Map, a.Tr("暂无代理出口", "No proxy exits"), sub, nil)
+						})
 					})
-				})
-			}
-		})
-
-		ui.Show(func() bool {
-			a.Track()
-			return a.ASNMissing && slices.ContainsFunc(routes.Get(), func(r app.ExitRoute) bool { return r.IP != "" })
-		}, func() {
-			exitMapASNNotice(a, p, ts)
-		})
-
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.NoShrink(true),
-			s.Padding(10, 14),
-			s.Gap(8),
-			s.BorderWidth(1, 0, 0, 0),
-			s.BorderColor(p.Border),
-		).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(a.Tr("本机位置", "This device")).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
-				ui.Row().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
-					ui.DynamicOn(live(a, func() selfShown { return selfShown{a.SelfPlace, a.SelfKnown, a.SelfLocating} }), func(self selfShown) {
-						where := a.Tr("未知", "Unknown")
-						switch {
-						case self.known:
-							where = self.place.Label(a.English())
-						case self.locating:
-							where = a.Tr("正在定位...", "Locating...")
+				default:
+					rows := live(a, func() []exitRow {
+						rs := routes.Get()
+						out := make([]exitRow, len(rs))
+						for i, r := range rs {
+							node, ok := a.Nodes[r.Node]
+							if !ok {
+								node.Delay = -1
+							}
+							out[i] = exitRow{i, r, node.Delay, node.Testing}
 						}
-						flagBadge(p, self.place, self.known, theme.Plus(ts.SM, 2))
-						ui.Text(where).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
+						return out
 					})
-				})
+					st := newExitRowStyles(p, ts)
+					ui.ScrollView().Key("exit-list").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+						ui.For(rows, func(r exitRow) string { return r.route.Key }, func(r exitRow) {
+							exitMapRowStyled(a, p, ts, st, r)
+						})
+					})
+				}
 			})
-			components.IconActionButton(p, icons.Refresh, a.Tr("重新定位", "Locate again")).Key("map-locate").
-				Disabled(live(a, a.Locating)).
-				OnClick(a.Act(func() { a.LocateSelf(true) }))
-		})
-	})
+
+			ui.Show(func() bool {
+				a.Track()
+				return a.ASNMissing && slices.ContainsFunc(routes.Get(), func(r app.ExitRoute) bool { return r.IP != "" })
+			}, func() {
+				exitMapASNNotice(a, p, ts)
+			})
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Padding(10, 14),
+				s.Gap(8),
+				s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(p.Border),
+			).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(a.Tr("本机位置", "This device")).Style(s.FontSize(ts.XS), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+					ui.Row().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
+						ui.DynamicOn(live(a, func() selfShown { return selfShown{a.SelfPlace, a.SelfKnown, a.SelfLocating} }), func(self selfShown) {
+							where := a.Tr("未知", "Unknown")
+							switch {
+							case self.known:
+								where = self.place.Label(a.English())
+							case self.locating:
+								where = a.Tr("正在定位...", "Locating...")
+							}
+							flagBadge(p, self.place, self.known, theme.Plus(ts.SM, 2))
+							ui.Text(where).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
+						})
+					})
+				})
+				components.IconActionButton(p, icons.Refresh, a.Tr("重新定位", "Locate again")).Key("map-locate").
+					Disabled(live(a, a.Locating)).
+					OnClick(a.Act(func() { a.LocateSelf(true) }))
+			})
+		},
+	).Style(s.Width(292), s.NoShrink(true), s.MinHeight(0))
 }
 
 type exitRowStyles struct {

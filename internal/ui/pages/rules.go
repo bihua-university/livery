@@ -56,20 +56,9 @@ func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		})
 
 		filtered := ui.NewMemoFunc(live(a, func() []model.RuleEntry { return filteredRules(a) }), nil)
-		ui.Column().Style(
-			s.Grow(1),
-			s.MinHeight(0),
-			s.Background(p.Card),
-			s.BorderWidth(1),
-			s.BorderColor(p.CardBorder),
-			s.Radius(theme.RadiusXL),
-			s.Overflow(s.Clip),
-		).Children(func() {
-			ui.Row().Style(
-				s.Padding(12, 14, 6, 14),
-				s.Gap(8),
-			).Children(func() {
-				ui.Text(a.Tr("生效路由规则", "Active Routing Rules")).Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.Grow(1), s.SingleLine(true))
+		components.ListCard(p, ts,
+			a.Tr("生效路由规则", "Active Routing Rules"),
+			func() {
 				ui.Show(live(a, func() bool { return a.RulesLoading && a.IsRulesLoaded() }), func() {
 					ui.Spinner().Style(s.FontSize(13), s.TextColor(p.Primary)).Label(a.Tr("正在刷新规则", "Refreshing rules"))
 				})
@@ -77,28 +66,30 @@ func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					ui.Text(func() string { return fmt.Sprintf("%d %s", len(filtered.Get()), a.Tr("条", "rules")) }).
 						Style(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle))
 				})
-			})
-			ui.DynamicOn(live(a, func() rulesShown {
-				switch {
-				case a.RulesLoading && !a.IsRulesLoaded():
-					return rulesLoading
-				case len(filteredRules(a)) == 0:
-					return rulesEmpty
-				}
-				return rulesShowList
-			}), func(shown rulesShown) {
-				switch shown {
-				case rulesLoading:
-					components.LoadingState(p, ts,
-						a.Tr("正在加载分流规则...", "Loading routing rules..."),
-						a.Tr("按需读取当前配置与核心生效规则", "Loading active profile and core rules on demand"))
-				case rulesEmpty:
-					components.EmptyState(p, ts, icons.Rules, a.Tr("暂无匹配规则", "No matching rules"), "", nil)
-				default:
-					rulesList(a, p, ts, filtered)
-				}
-			})
-		})
+			},
+			func() {
+				ui.DynamicOn(live(a, func() rulesShown {
+					switch {
+					case a.RulesLoading && !a.IsRulesLoaded():
+						return rulesLoading
+					case len(filteredRules(a)) == 0:
+						return rulesEmpty
+					}
+					return rulesShowList
+				}), func(shown rulesShown) {
+					switch shown {
+					case rulesLoading:
+						components.LoadingState(p, ts,
+							a.Tr("正在加载分流规则...", "Loading routing rules..."),
+							a.Tr("按需读取当前配置与核心生效规则", "Loading active profile and core rules on demand"))
+					case rulesEmpty:
+						components.EmptyState(p, ts, icons.Rules, a.Tr("暂无匹配规则", "No matching rules"), "", nil)
+					default:
+						rulesList(a, p, ts, filtered)
+					}
+				})
+			},
+		).Style(s.Grow(1), s.MinHeight(0))
 	})
 }
 
@@ -122,7 +113,7 @@ func rulesList(a *app.App, p theme.Palette, ts theme.TypeScale, filtered *ui.Mem
 	}
 	key := func(r ruleRow) string { return r.key }
 	mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
-	rowStyle := s.Of(s.Padding(7, 14), s.Gap(10), s.Hover(s.Background(p.SurfaceHover)))
+	rowStyle := s.Of(s.Padding(8, 14), s.Gap(10), s.Hover(s.Background(p.SurfaceHover)))
 	ui.List(rows, key, func(row ruleRow, _ ui.ListRow) {
 		r := row.rule
 		ui.Row().Style(rowStyle).Children(func() {
@@ -130,7 +121,7 @@ func rulesList(a *app.App, p theme.Palette, ts theme.TypeScale, filtered *ui.Mem
 			ui.Text(r.Payload).Style(mono, s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0))
 			ui.Text(r.Proxy).Style(mono, s.FontWeight(s.Medium), s.TextColor(ruleOutboundColor(p, r.Proxy)))
 		})
-	}).Key("rules-list").Style(s.Grow(1), s.Padding(2, 0, 6, 0))
+	}).Key("rules-list").Style(s.Grow(1))
 }
 
 func ruleOutboundColor(p theme.Palette, outbound string) s.Color {
@@ -145,54 +136,42 @@ func ruleOutboundColor(p theme.Palette, outbound string) s.Color {
 }
 
 func customRulesCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Background(p.Card),
-		s.BorderWidth(1),
-		s.BorderColor(p.CardBorder),
-		s.Radius(theme.RadiusXL),
-		s.Padding(0, 0, 6, 0),
-		s.Overflow(s.Clip),
-	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(12, 14, 6, 14), s.Gap(8)).Children(func() {
-			ui.Text(a.Tr("自定义覆写规则", "Custom Override Rules")).Style(
-				s.FontSize(ts.Base),
-				s.FontWeight(s.Semibold),
-				s.TextColor(p.Foreground),
-				s.Grow(1),
-				s.SingleLine(true),
-			)
+	components.ListCard(p, ts,
+		a.Tr("自定义覆写规则", "Custom Override Rules"),
+		func() {
 			ui.Text(live(a, func() string { return fmt.Sprintf("%d", len(a.SettingsData.CustomRules)) })).
 				Style(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
-		})
-		rowStyle := s.Of(
-			s.Width(s.Fill),
-			s.Padding(7, 14),
-			s.Gap(10),
-			s.Hover(s.Background(p.SurfaceHover)),
-		)
-		deleteStyle := s.Of(
-			s.Width(28),
-			s.Height(28),
-			s.NoShrink(true),
-			s.Radius(theme.RadiusMD),
-			s.Cursor(s.CursorPointer),
-			s.TextColor(p.ForegroundSubtle),
-			s.Hover(s.Background(p.DestructiveSurface), s.TextColor(p.Destructive)),
-		)
-		mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			ui.For(live(a, func() []ruleRowCustom {
-				out := make([]ruleRowCustom, len(a.SettingsData.CustomRules))
-				for i, r := range a.SettingsData.CustomRules {
-					out[i] = ruleRowCustom{i, r}
-				}
-				return out
-			}), func(r ruleRowCustom) string { return r.rule.ID }, func(r ruleRowCustom) {
-				customRuleRow(a, p, ts, rowStyle, deleteStyle, mono, r)
+		},
+		func() {
+			rowStyle := s.Of(
+				s.Width(s.Fill),
+				s.Padding(8, 14),
+				s.Gap(10),
+				s.Hover(s.Background(p.SurfaceHover)),
+			)
+			deleteStyle := s.Of(
+				s.Width(28),
+				s.Height(28),
+				s.NoShrink(true),
+				s.Radius(theme.RadiusMD),
+				s.Cursor(s.CursorPointer),
+				s.TextColor(p.ForegroundSubtle),
+				s.Hover(s.Background(p.DestructiveSurface), s.TextColor(p.Destructive)),
+			)
+			mono := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.SingleLine(true))
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				ui.For(live(a, func() []ruleRowCustom {
+					out := make([]ruleRowCustom, len(a.SettingsData.CustomRules))
+					for i, r := range a.SettingsData.CustomRules {
+						out[i] = ruleRowCustom{i, r}
+					}
+					return out
+				}), func(r ruleRowCustom) string { return r.rule.ID }, func(r ruleRowCustom) {
+					customRuleRow(a, p, ts, rowStyle, deleteStyle, mono, r)
+				})
 			})
-		})
-	})
+		},
+	).Style(s.Width(s.Fill))
 }
 
 // ruleRowCustom is a custom rule with its place among them.

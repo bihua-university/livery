@@ -25,6 +25,51 @@ func Card(p theme.Palette, fn func()) ui.Element {
 	return ui.Column().Style(CardStyle(p)).Children(fn)
 }
 
+// FlushCardStyle is the look of a bordered, rounded card whose children paint flush to the
+// card's inner edge and clip cleanly to its corners (full-bleed hover rows, lists, maps).
+// Keep card padding at zero so edge-to-edge hover fills reach the rounded border with no gap.
+func FlushCardStyle(p theme.Palette) s.Attr {
+	return s.Of(
+		s.Background(p.Card),
+		s.BorderWidth(1),
+		s.BorderColor(p.CardBorder),
+		s.Radius(theme.RadiusXL),
+		s.Overflow(s.Clip),
+	)
+}
+
+// FlushCard renders a zero-padding, corner-clipped card container for full-bleed rows or canvases.
+func FlushCard(p theme.Palette, fn func()) ui.Element {
+	return ui.Column().Style(FlushCardStyle(p)).Children(fn)
+}
+
+// ListCard renders a FlushCard with a standard inset header above full-bleed body content
+// (lists, scroll views, or stacked hover rows).
+func ListCard(p theme.Palette, ts theme.TypeScale, title string, trailing, body func()) ui.Element {
+	return FlushCard(p, func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Padding(12, 14, 8, 14),
+			s.Gap(8),
+		).Children(func() {
+			ui.Text(title).Style(
+				s.FontSize(ts.Base),
+				s.FontWeight(s.Semibold),
+				s.TextColor(p.Foreground),
+				s.Grow(1),
+				s.SingleLine(true),
+			)
+			if trailing != nil {
+				trailing()
+			}
+		})
+		if body != nil {
+			body()
+		}
+	})
+}
+
 // SectionHeader renders a card or section title with an optional trailing widget.
 func SectionHeader(p theme.Palette, ts theme.TypeScale, title string, trailing func()) {
 	ui.Row().Style(s.Gap(8)).Children(func() {

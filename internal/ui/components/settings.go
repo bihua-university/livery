@@ -17,21 +17,13 @@ func SettingsGroup(p theme.Palette, ts theme.TypeScale, title string, content fu
 			s.SingleLine(true),
 		)
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Background(p.Card),
-			s.BorderWidth(1),
-			s.BorderColor(p.CardBorder),
-			s.Radius(theme.RadiusXL),
-			s.Padding(6, 0),
-			s.Overflow(s.Clip),
-		).Children(content)
+		FlushCard(p, content).Style(s.Width(s.Fill))
 	})
 }
 
-// SettingDivider renders a hairline separator between distinct sub-groups inside a card.
+// SettingDivider renders a flush hairline separator between distinct sub-groups inside a card.
 func SettingDivider(p theme.Palette) {
-	ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Margin(6, 0), s.Background(p.Border))
+	ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(p.Border))
 }
 
 // SettingSubheader renders an untinted inline sub-group heading inside a card, paired tightly
@@ -39,7 +31,7 @@ func SettingDivider(p theme.Palette) {
 func SettingSubheader(p theme.Palette, ts theme.TypeScale, title string, trailing func()) {
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Padding(6, 16, 4, 16),
+		s.Padding(12, 16, 4, 16),
 		s.Gap(8),
 	).Children(func() {
 		ui.Text(title).Style(
@@ -73,7 +65,7 @@ func settingText(p theme.Palette, ts theme.TypeScale, title, desc string, badge 
 // SettingItem renders a two-column configuration row with a title, optional plain-language
 // description, optional inline badge, and right-aligned control.
 func SettingItem(p theme.Palette, ts theme.TypeScale, title, desc string, badge, trailing func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Padding(9, 16), s.Gap(16)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(11, 16), s.Gap(16)).Children(func() {
 		settingText(p, ts, title, desc, badge)
 		if trailing != nil {
 			ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(trailing)
@@ -88,7 +80,7 @@ func SettingToggleItem(t Tracker, p theme.Palette, ts theme.TypeScale, key, titl
 	sig, commit := Field(t, val)
 	sw := ui.SwitchBase(sig).OnChange(commit).Key(key).Style(
 		s.Width(s.Fill),
-		s.Padding(9, 16),
+		s.Padding(11, 16),
 		s.Gap(16),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(p.SurfaceHover)),
@@ -104,9 +96,9 @@ func SettingToggleItem(t Tracker, p theme.Palette, ts theme.TypeScale, key, titl
 // SettingBlock renders a vertical configuration block inside a SettingsGroup card (optional
 // title/description/badge + optional right-aligned actions above full-width inputs or grids).
 func SettingBlock(p theme.Palette, ts theme.TypeScale, title, desc string, badge, trailing, content func()) {
-	pad := s.Padding(9, 16)
+	pad := s.Padding(11, 16)
 	if title == "" && desc == "" && badge == nil && trailing == nil {
-		pad = s.Padding(4, 16, 10, 16)
+		pad = s.Padding(4, 16, 12, 16)
 	}
 	ui.Column().Style(s.Width(s.Fill), pad, s.Gap(8)).Children(func() {
 		if title != "" || desc != "" || badge != nil || trailing != nil {

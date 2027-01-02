@@ -799,7 +799,7 @@ func settingsGeoSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			})
 
 			ui.Show(live(a, func() bool { return len(a.GeoFiles) > 0 }), func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 4, 0)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 6, 0)).Children(func() {
 					ui.For(live(a, func() []model.GeoFileStatus { return a.GeoFiles }), func(f model.GeoFileStatus) string { return f.Name }, func(f model.GeoFileStatus) {
 						geoFileRow(a, p, ts, f)
 					})
@@ -993,7 +993,7 @@ func settingsUpdatesSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	components.SettingsGroup(p, ts,
 		a.Tr("应用更新", "Software Updates"),
 		func() {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(9, 16), s.Gap(16)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(11, 16), s.Gap(16)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Row().Style(s.Gap(8)).Children(func() {
 						ui.Text(a.Tr("当前版本", "Current Version")).Style(
@@ -1030,7 +1030,7 @@ func settingsUpdatesSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			})
 
 			ui.Show(live(a, func() bool { return !a.AppUpdate.Supported }), func() {
-				ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 6, 16), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 12, 16), s.Gap(8)).Children(func() {
 					ui.Icon(icons.Alert).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
 					ui.Text(a.Tr("当前为开发构建或只读安装目录，不支持原地自动更新；点击「检查更新」可查看说明。", "Development builds or read-only installs do not support in-place OTA updates.")).
 						Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle), s.Grow(1))
@@ -1062,7 +1062,7 @@ func settingsDataSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		a.Tr("数据目录与诊断", "Data & Diagnostics"),
 		func() {
 			pathRow := func(label, path string, actionIcon *ui.SVG, actionLabel string, onClick func()) {
-				ui.Row().Style(s.Width(s.Fill), s.Padding(9, 16), s.Gap(16)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(11, 16), s.Gap(16)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Text(label).Style(s.FontSize(ts.Caption), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
 						ui.Text(path).Style(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
