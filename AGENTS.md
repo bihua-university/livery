@@ -8,6 +8,14 @@ Guidance for coding agents working in **Livery** (`github.com/bihua-university/l
   ```sh
   go tool mygo vet .
   ```
+- **MyGo performance lint (`mygoperf`):**
+  ```sh
+  mygoperf -c=0 ./...
+  ```
+  Install or update `mygoperf` with:
+  ```sh
+  go install github.com/bihua-university/mygoperf/cmd/mygoperf@latest
+  ```
 - **Run all tests (unit + real E2E via `mygo/plugins/automation`):**
   ```sh
   CGO_ENABLED=0 go test ./...
@@ -64,10 +72,11 @@ Livery uses MyGo 1.0 (`github.com/egoist/mygo` v1.0.0-beta). Generic rules are s
 - **Structure:** use `ui.Show`, `ui.For` (comparable or DeepEqual-able row models keyed by IDs) and `ui.DynamicOn` with a small comparable key; never `ui.Dynamic` over `a.Track()`, which would remake its subtree on every change. The shell remakes the UI when the language changes, so `a.Tr(...)` in a body is fine.
 - **Colors and type:** `theme.Colors()` is a `style.LightDark` palette that follows the window's appearance; `theme.TypeScale` sizes are functions bound to the UI font size. In `Draw` callbacks resolve themed colors with `pt.Theme().Resolve(c)` before `Mix`/`Over` (each mix of LightDark colors makes a new pair, and a program has 224); never mix them per frame.
 - **Threading & I/O:** keep network calls, subprocess start/stop/restart, and disk I/O off the UI thread; guard against concurrent restarts/port conflicts in `core.Manager` and `app.App`, and publish results via `a.UpdateUI`. Never call `ui.Current()` or set a signal from a goroutine.
-- **Verification before finishing:** always run `go tool mygo vet .` and `CGO_ENABLED=0 go test ./...` (or `-short` in headless environments) after code changes. UI tests should end with no `Untracked()`, `OwnedWrites()` or `StaticEffects()` (see `pages/helpers_test.go`), and any unit/UI test simulating `CoreRunning` must isolate `ClashAPIPort`/`MixedPort` from host defaults (`9090`/`7890`) via `isolateAppTestPorts` / `isolateTestPorts` / `isolateShellTestPorts` so `go test` never mutates a live proxy core on the host.
+- **Verification before finishing:** always run `go tool mygo vet .`, `mygoperf -c=0 ./...`, and `CGO_ENABLED=0 go test ./...` (or `-short` in headless environments) after code changes. UI tests should end with no `Untracked()`, `OwnedWrites()` or `StaticEffects()` (see `pages/helpers_test.go`), and any unit/UI test simulating `CoreRunning` must isolate `ClashAPIPort`/`MixedPort` from host defaults (`9090`/`7890`) via `isolateAppTestPorts` / `isolateTestPorts` / `isolateShellTestPorts` so `go test` never mutates a live proxy core on the host.
 
 ## Language & Commit Conventions
 
+- **Pre-commit `deslopify` check:** Before creating a Git commit, run the repository `deslopify` skill (`.agents/skills/deslopify/SKILL.md`) against the changed scope and its surrounding callers/invariants (together with `go tool mygo vet .`, `mygoperf -c=0 ./...`, and tests) to catch correctness bugs, leftover glue, or accidental complexity before committing.
 - **English-only repository text:** All Git commit messages (subject, body, and footer in `<type>(<scope>): <subject>` format), code comments, log messages, and tracked documentation (`AGENTS.md`, `GLOSSARY.md`, `docs/adr/`, etc.) MUST be written in **English**.
 - **Precedence:** This repository convention overrides any global user/agent preference that defaults commit messages or comments to another language.
 - **Chinese allowed only for localized UI:** Only bilingual UI copy (`a.Tr(zh, en)`) and tests asserting Chinese UI strings or node names may contain Chinese text.
