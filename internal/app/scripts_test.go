@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bihua-university/livery/internal/core"
+	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
 )
 
@@ -138,5 +139,53 @@ func TestRefreshRemoteAutoDisablesFailingScriptWhileKeepingUpdatedNodes(t *testi
 	}
 	if compiled, err := pm.RenderActive(pm.Settings()); err != nil || !strings.Contains(string(compiled), "203.0.113.10") {
 		t.Fatalf("expected active profile to compile cleanly with updated node after auto-disable, err=%v", err)
+	}
+}
+
+func TestCheckAutoUpdatesAppliesActiveProfileFallback(t *testing.T) {
+	subBody := "proxies:\n  - {name: AutoNode-01, type: ss, server: 203.0.113.20, port: 443, cipher: aes-128-gcm, password: pwd}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [AutoNode-01]}\nrules:\n  - MATCH,Proxy\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(subBody))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof, err := pm.ImportRemote(t.Context(), "AutoSub", srv.URL+"/sub", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof.AutoUpdate = true
+	prof.UpdateIntervalH = 1
+	prof.UpdatedAt = time.Now().Add(-2 * time.Hour)
+	if err := pm.UpdateProfileMeta(prof); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.SetActive(prof.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pm.WriteGlobalScript(`function main() { throw new Error("auto-update-script-fail"); }`); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.UpdateSettings(func(s *model.AppSettings) { s.GlobalScriptEnabled = true }); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New(pm, core.NewManager(dir, dir, nil, nil))
+	t.Cleanup(a.Shutdown)
+	a.SetMainRunner(func(fn func()) { fn() })
+
+	a.checkAutoUpdates(t.Context())
+
+	if pm.Settings().GlobalScriptEnabled {
+		t.Fatal("expected checkAutoUpdates to invoke applyRefreshedActiveProfile and auto-disable failing Global Script")
+	}
+	raw, err := pm.ReadProfileRaw(prof.ID)
+	if err != nil || !strings.Contains(string(raw), "203.0.113.20") {
+		t.Fatalf("expected refreshed subscription preserved on disk, got %q err=%v", raw, err)
 	}
 }

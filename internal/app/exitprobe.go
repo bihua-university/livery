@@ -285,6 +285,7 @@ func (a *App) DownloadASNDatabase() {
 		return
 	}
 	settings, dataDir := a.PM.Settings(), a.PM.DataDir()
+	settings.MixedPort = a.activeEffectiveMixedPort(settings)
 	running := a.CoreInfo.Status == model.CoreRunning
 	addresses := make(map[string]string, len(a.exitMeasured)) // node to the address it exits from
 	for node, m := range a.exitMeasured {

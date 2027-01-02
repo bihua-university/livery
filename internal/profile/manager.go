@@ -32,8 +32,29 @@ type Manager struct {
 	profiles []model.Profile
 
 	// probe is the exit probe's entry (exit_probe.go).
-	probe     model.ExitProbe
-	scriptLog ScriptLogFunc
+	probe              model.ExitProbe
+	scriptLog          ScriptLogFunc
+	effectiveMixedPort func(model.AppSettings) int
+}
+
+// SetEffectiveMixedPortProvider configures a callback returning the active compiled mixed-port
+// (which may differ from AppSettings.MixedPort when an extension script overrides it).
+func (m *Manager) SetEffectiveMixedPortProvider(fn func(model.AppSettings) int) {
+	m.mu.Lock()
+	m.effectiveMixedPort = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) resolveProxyMixedPort(s model.AppSettings) int {
+	m.mu.RLock()
+	fn := m.effectiveMixedPort
+	m.mu.RUnlock()
+	if fn != nil {
+		if p := fn(s); p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return s.MixedPort
 }
 
 // NewManager initializes the data directories and loads saved settings and profiles.
@@ -751,7 +772,7 @@ func (m *Manager) fetchRemote(ctx context.Context, p model.Profile) (remoteFetch
 	tr := &http.Transport{Proxy: nil}
 	defer tr.CloseIdleConnections()
 	if p.UseProxyUpdate {
-		if proxyURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", s.MixedPort)); err == nil {
+		if proxyURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", m.resolveProxyMixedPort(s))); err == nil {
 			tr.Proxy = http.ProxyURL(proxyURL)
 		}
 	}

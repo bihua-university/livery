@@ -308,6 +308,7 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 		syncWakeCh:         make(chan struct{}, 1),
 	}
 	a.activePage.Store(PageOverview)
+	pm.SetEffectiveMixedPortProvider(a.activeEffectiveMixedPort)
 	now := time.Now()
 	for i := range a.TrafficHistory {
 		a.TrafficHistory[i] = model.TrafficSample{Timestamp: now.Add(-time.Duration(maxTrafficSamples-1-i) * time.Second)}
@@ -1138,10 +1139,14 @@ func (a *App) checkAutoUpdates(ctx context.Context) {
 			continue
 		}
 		if time.Since(p.UpdatedAt) >= time.Duration(p.UpdateIntervalH)*time.Hour {
-			_, _ = a.PM.RefreshRemote(ctx, p.ID)
-			a.UpdateUI(func() {
-				a.Profiles = a.PM.Profiles()
-			})
+			updated, err := a.PM.RefreshRemote(ctx, p.ID)
+			if err == nil && updated.ID == a.PM.Settings().ActiveProfileID {
+				a.applyRefreshedActiveProfile(updated)
+			} else {
+				a.UpdateUI(func() {
+					a.Profiles = a.PM.Profiles()
+				})
+			}
 		}
 	}
 

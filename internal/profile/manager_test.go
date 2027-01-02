@@ -2,6 +2,7 @@ package profile
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -624,5 +625,42 @@ rules:
 	redirExcludes := strSlice(redirCfg["tun"].(map[string]any)["route-exclude-address"])
 	if !containsStr(redirExcludes, "fc00::/7") {
 		t.Fatalf("expected fc00::/7 intact in redir-host mode, got %v", redirExcludes)
+	}
+}
+
+func TestFetchRemoteUsesEffectiveMixedPortProvider(t *testing.T) {
+	subBody := "proxies: []\nrules:\n  - MATCH,DIRECT\n"
+	proxyHits := 0
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		_, _ = w.Write([]byte(subBody))
+	}))
+	defer proxySrv.Close()
+
+	// Point settings.MixedPort at a closed listener so falling back to it fails immediately.
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := deadLn.Addr().(*net.TCPAddr).Port
+	_ = deadLn.Close()
+
+	proxyPort := proxySrv.Listener.Addr().(*net.TCPAddr).Port
+
+	dir := t.TempDir()
+	pm, err := NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.UpdateSettings(func(s *model.AppSettings) { s.MixedPort = deadPort }); err != nil {
+		t.Fatal(err)
+	}
+	pm.SetEffectiveMixedPortProvider(func(model.AppSettings) int { return proxyPort })
+
+	if _, err := pm.ImportRemote(context.Background(), "ViaEffectiveProxy", "http://sub.example.invalid/mihomo.yaml", "", true); err != nil {
+		t.Fatalf("ImportRemote via effective mixed-port failed: %v", err)
+	}
+	if proxyHits == 0 {
+		t.Fatal("expected fetchRemote to dial the effective mixed-port proxy")
 	}
 }
