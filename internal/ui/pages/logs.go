@@ -95,7 +95,7 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				)
 			})
 
-			ui.ButtonBase().Style(ghostBtn).OnClick(a.Act(func() { a.LogPaused = !a.LogPaused })).Children(func() {
+			ui.ButtonBase().Style(ghostBtn).OnClick(a.Act(func() { a.SetLogPaused(!a.LogPaused) })).Children(func() {
 				ui.Icon(live(a, func() *ui.SVG {
 					if a.LogPaused {
 						return icons.Play

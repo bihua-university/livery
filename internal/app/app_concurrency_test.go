@@ -334,3 +334,64 @@ func TestSortGroupsOrdering(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowAndLogPausedConcurrentAccess(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := New(pm, cm)
+	t.Cleanup(a.Shutdown)
+
+	a.SetMainRunner(func(fn func()) { fn() })
+	a.SetActivePage(PageLogs)
+	a.SetLogPaused(true)
+	if !a.LogPaused || !a.logPaused.Load() {
+		t.Fatal("expected SetLogPaused(true) to update both LogPaused and atomic mirror")
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	// Simulated UI thread detaching/clearing window and toggling LogPaused.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range 1000 {
+			a.SetWindow(nil)
+			a.SetLogPaused(i%2 == 0)
+			if i%50 == 0 {
+				a.OnWindowClosed()
+				a.WindowHidden.Store(false)
+			}
+		}
+		close(stop)
+	}()
+
+	// Concurrent background callers exercising UpdateUI, Window, and OnLog.
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = a.Window()
+					a.UpdateUI(func() {})
+					a.OnLog(model.LogEntry{
+						Time:    time.Now(),
+						Level:   "info",
+						Source:  "test",
+						Message: "race check",
+					})
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+}

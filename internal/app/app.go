@@ -55,7 +55,7 @@ type App struct {
 	CM       *core.Manager
 	LogStore *applog.Store
 
-	win           *mygo.Window
+	win           atomic.Pointer[mygo.Window]
 	onTrayRefresh func()
 
 	Page         string
@@ -130,6 +130,7 @@ type App struct {
 	LogLevelIdx      int // 0=All, 1=Info, 2=Warn, 3=Error, 4=Debug
 	LogSearch        string
 	LogPaused        bool
+	logPaused        atomic.Bool
 	LogAutoScroll    bool
 	LogsLoading      bool
 	loadedLogRev     uint64
@@ -349,7 +350,7 @@ func (a *App) Tr(zh, en string) string {
 
 // SetWindow attaches the main MyGo window for thread-safe UI updates.
 func (a *App) SetWindow(w *mygo.Window) {
-	a.win = w
+	a.win.Store(w)
 }
 
 // SetMainRunner registers the host main-thread executor (typically mygo.RunOnMain)
@@ -360,7 +361,7 @@ func (a *App) SetMainRunner(fn func(func())) {
 
 // Window returns the attached MyGo window, if any.
 func (a *App) Window() *mygo.Window {
-	return a.win
+	return a.win.Load()
 }
 
 // SetTrayRefresh registers a callback invoked when tray state changes.
@@ -374,8 +375,8 @@ func (a *App) UpdateUI(fn func()) {
 		fn()
 		a.Touch()
 	}
-	if a.win != nil && !a.win.IsDestroyed() {
-		a.win.Update(run)
+	if w := a.win.Load(); w != nil && !w.IsDestroyed() {
+		w.Update(run)
 		return
 	}
 	if a.mainRunner != nil {
@@ -457,7 +458,7 @@ func (a *App) Info() model.CoreInfo {
 func (a *App) SetThemeMode(mode model.ThemeMode) {
 	a.SettingsData.ThemeMode = mode
 	_ = a.PM.SaveSettings(a.SettingsData)
-	if a.win != nil {
+	if a.win.Load() != nil {
 		switch mode {
 		case model.ThemeLight:
 			mygo.Theme.SetSource(mygo.ThemeLight)
@@ -524,12 +525,18 @@ func (a *App) OnCoreState(info model.CoreInfo) {
 	}
 }
 
+// SetLogPaused updates the UI log-pause state and mirrors it atomically for background OnLog readers.
+func (a *App) SetLogPaused(paused bool) {
+	a.LogPaused = paused
+	a.logPaused.Store(paused)
+}
+
 // OnLog persists a log entry directly to disk and wakes the Logs view only while it is visible.
 func (a *App) OnLog(entry model.LogEntry) {
 	if a.LogStore != nil {
 		a.LogStore.Append(entry)
 	}
-	if a.currentPage() == PageLogs && !a.WindowHidden.Load() && !a.LogPaused {
+	if a.currentPage() == PageLogs && !a.WindowHidden.Load() && !a.logPaused.Load() {
 		a.wakeLogsView()
 	}
 }
@@ -537,6 +544,7 @@ func (a *App) OnLog(entry model.LogEntry) {
 // SyncLogsForView lazily loads only the matching tail window from disk off the UI thread while the Logs page is open.
 // It reports whether it started a load.
 func (a *App) SyncLogsForView() bool {
+	a.logPaused.Store(a.LogPaused)
 	if a.LogStore == nil || a.Page != PageLogs || a.WindowHidden.Load() {
 		return false
 	}
@@ -652,7 +660,7 @@ func (a *App) OnWindowShown() {
 // OnWindowClosed detaches the closed window, stops UI telemetry streams, drops transient UI data, and trims unused OS memory.
 func (a *App) OnWindowClosed() {
 	a.resetQuality()
-	a.win = nil
+	a.win.Store(nil)
 	a.WindowHidden.Store(true)
 	a.SetOverviewVisible(false)
 	a.SetExitMapVisible(false, false)
@@ -2141,7 +2149,7 @@ func (a *App) ImportClashLink(raw string) {
 // PickLocalProfile opens a file chooser to import a local Mihomo YAML or URI profile.
 func (a *App) PickLocalProfile() {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent: a.win,
+		Parent: a.win.Load(),
 		Title:  a.Tr("选择配置文件 (Mihomo / Clash YAML / URI)", "Select config file (Mihomo / Clash YAML / URI)"),
 		Filters: []mygo.FileFilter{
 			{Name: "Subscription / Config", Extensions: []string{"yaml", "yml", "txt"}},

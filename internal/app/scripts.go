@@ -78,7 +78,7 @@ func (a *App) OpenProfileScriptEditor(id string) {
 // ImportScriptFileIntoEditor opens a file picker and loads the chosen .js file into the active editor buffer.
 func (a *App) ImportScriptFileIntoEditor() {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent: a.win,
+		Parent: a.win.Load(),
 		Title:  a.Tr("选择 JavaScript 扩展脚本", "Select JavaScript Extension Script"),
 		Filters: []mygo.FileFilter{
 			{Name: "JavaScript", Extensions: []string{"js"}},
