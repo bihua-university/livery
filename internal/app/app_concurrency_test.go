@@ -182,6 +182,79 @@ func TestSaveEditorProfileAsync_InvalidContent(t *testing.T) {
 	}
 }
 
+func TestSaveEditorProfileAsync_DoesNotOverwriteDiskOnValidationFailure(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	// Enable a failing Global Script so Render fails even though the edited YAML is syntactically valid.
+	if err := pm.WriteGlobalScript(`function main() { throw new Error("render-rejected"); }`); err != nil {
+		t.Fatalf("WriteGlobalScript: %v", err)
+	}
+	if err := pm.UpdateSettings(func(s *model.AppSettings) { s.GlobalScriptEnabled = true }); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := New(pm, cm)
+	t.Cleanup(a.Shutdown)
+
+	var uiMu sync.Mutex
+	a.SetMainRunner(func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	})
+
+	prof, err := pm.CreateBlank("KeepGoodOnDisk")
+	if err != nil {
+		t.Fatalf("CreateBlank: %v", err)
+	}
+	origRaw, err := pm.ReadProfileRaw(prof.ID)
+	if err != nil {
+		t.Fatalf("ReadProfileRaw: %v", err)
+	}
+
+	uiMu.Lock()
+	a.Profiles = pm.Profiles()
+	a.CoreInfo.Found = true
+	a.OpenProfileEditor(prof.ID)
+	a.EditorState = &editor.State{Buffer: editor.NewBuffer("mixed-port: 9999\nproxies: []\nrules:\n  - MATCH,DIRECT\n")}
+	a.SaveEditorProfileAsync()
+	uiMu.Unlock()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		uiMu.Lock()
+		done := !a.SavingEditor
+		editorErr := a.EditorError
+		modalOpen := a.ShowEditorModal
+		uiMu.Unlock()
+		if done {
+			if !strings.Contains(editorErr, "render-rejected") {
+				t.Fatalf("expected render-rejected error, got %q", editorErr)
+			}
+			if !modalOpen {
+				t.Fatal("expected editor modal to remain open on validation failure")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for SaveEditorProfileAsync validation failure")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	afterRaw, err := pm.ReadProfileRaw(prof.ID)
+	if err != nil {
+		t.Fatalf("ReadProfileRaw after failed save: %v", err)
+	}
+	if string(afterRaw) != string(origRaw) {
+		t.Fatalf("profile on disk was overwritten despite validation failure:\ngot:  %q\nwant: %q", string(afterRaw), string(origRaw))
+	}
+}
+
 func TestSaveEditorProfileAsync_ValidSave(t *testing.T) {
 	dir := t.TempDir()
 	pm, err := profile.NewManager(dir)

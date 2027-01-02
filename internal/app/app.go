@@ -2277,7 +2277,7 @@ func (a *App) SaveEditorProfileAsync() {
 	a.EditorError = ""
 
 	go func() {
-		saveErr := a.PM.WriteProfileRaw(profileID, content)
+		saveErr := profile.ValidateProfileRaw(content)
 		if saveErr == nil && coreFound {
 			checkBytes := content
 			if hasProf {
@@ -2291,6 +2291,9 @@ func (a *App) SaveEditorProfileAsync() {
 			if saveErr == nil {
 				saveErr = a.checkCompiledConfig(checkBytes)
 			}
+		}
+		if saveErr == nil {
+			saveErr = a.PM.WriteProfileRaw(profileID, content)
 		}
 
 		a.UpdateUI(func() {

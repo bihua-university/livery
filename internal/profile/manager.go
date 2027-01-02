@@ -267,8 +267,8 @@ func (m *Manager) ReadProfileRaw(id string) ([]byte, error) {
 	return os.ReadFile(m.ProfilePath(p))
 }
 
-// WriteProfileRaw validates and saves raw YAML content for a profile.
-func (m *Manager) WriteProfileRaw(id string, content []byte) error {
+// ValidateProfileRaw verifies that content is a non-empty YAML mapping before rendering or saving.
+func ValidateProfileRaw(content []byte) error {
 	trimmed := bytes.TrimSpace(content)
 	if len(trimmed) == 0 {
 		return errors.New("profile content cannot be empty")
@@ -280,12 +280,20 @@ func (m *Manager) WriteProfileRaw(id string, content []byte) error {
 		}
 		return errors.New("invalid YAML mapping")
 	}
+	return nil
+}
+
+// WriteProfileRaw validates and saves raw YAML content for a profile.
+func (m *Manager) WriteProfileRaw(id string, content []byte) error {
+	if err := ValidateProfileRaw(content); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i := range m.profiles {
 		if m.profiles[i].ID == id {
 			path := m.ProfilePath(m.profiles[i])
-			if err := os.WriteFile(path, content, 0o644); err != nil {
+			if err := writeAtomic(path, content); err != nil {
 				return err
 			}
 			m.profiles[i].UpdatedAt = time.Now()
@@ -457,7 +465,7 @@ func (m *Manager) RefreshRemote(ctx context.Context, id string) (model.Profile, 
 			newFileName := m.profiles[i].ID + ".yaml"
 			m.profiles[i].FileName = newFileName
 			newPath := m.ProfilePath(m.profiles[i])
-			if wErr := os.WriteFile(newPath, res.body, 0o644); wErr != nil {
+			if wErr := writeAtomic(newPath, res.body); wErr != nil {
 				return m.profiles[i], wErr
 			}
 			if oldPath != newPath {
