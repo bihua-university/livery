@@ -255,3 +255,42 @@ func TestDarwinNetworkServicesAndCommands(t *testing.T) {
 	}
 }
 
+func TestAggregateServiceStatusesAndIPv6HostPort(t *testing.T) {
+	// Service 0 off while service 1 still enabled -> must report Enabled=true so Disable() does not short-circuit,
+	// and must not match target so Enable()/Proxy Guard repairs service 0.
+	mixed := aggregateServiceStatuses([]Status{
+		{Enabled: false},
+		{Enabled: true, Server: "127.0.0.1:7890", Bypass: "localhost,*.ts.net"},
+	})
+	if !mixed.Enabled {
+		t.Fatalf("expected mixed services to report Enabled=true, got %+v", mixed)
+	}
+	if mixed.MatchesTarget("127.0.0.1", 7890, "localhost,*.ts.net") {
+		t.Fatalf("expected drifted service set not to match target, got %+v", mixed)
+	}
+
+	// All services matching target -> MatchesTarget returns true.
+	uniform := aggregateServiceStatuses([]Status{
+		{Enabled: true, Server: "127.0.0.1:7890", Bypass: "localhost,*.ts.net"},
+		{Enabled: true, Server: "127.0.0.1:7890", Bypass: "localhost, *.ts.net"},
+	})
+	if !uniform.MatchesTarget("127.0.0.1", 7890, "localhost,*.ts.net") {
+		t.Fatalf("expected uniform services to match target, got %+v", uniform)
+	}
+
+	// All disabled -> Enabled=false.
+	allOff := aggregateServiceStatuses([]Status{
+		{Enabled: false},
+		{Enabled: false},
+	})
+	if allOff.Enabled {
+		t.Fatalf("expected all-off services to report Enabled=false, got %+v", allOff)
+	}
+
+	// KDE IPv6 proxy URLs must use bracketed JoinHostPort.
+	kdeV6 := linuxManualCommands(backendKDE, "kwriteconfig6", "/home/u", "::1", 7890, "localhost")
+	if got := kdeV6[1].Args[len(kdeV6[1].Args)-1]; got != "http://[::1]:7890" {
+		t.Fatalf("expected bracketed IPv6 httpProxy, got %q", got)
+	}
+}
+

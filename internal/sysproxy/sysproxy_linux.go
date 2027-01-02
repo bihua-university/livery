@@ -4,6 +4,7 @@ package sysproxy
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,7 +113,7 @@ func getSystemProxy() (Status, error) {
 
 	return Status{
 		Enabled: true,
-		Server:  host + ":" + port,
+		Server:  net.JoinHostPort(host, port),
 		Bypass:  strings.Join(items, bypassSeparator),
 	}, nil
 }

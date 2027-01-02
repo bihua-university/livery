@@ -4,7 +4,7 @@ package sysproxy
 
 import (
 	"errors"
-	"fmt"
+	"net"
 	"os/exec"
 	"strings"
 )
@@ -73,7 +73,25 @@ func getSystemProxy() (Status, error) {
 	if err != nil || len(services) == 0 {
 		return Status{}, err
 	}
-	svc := services[0]
+	statuses := make([]Status, 0, len(services))
+	var firstErr error
+	for _, svc := range services {
+		st, err := getServiceProxy(svc)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		statuses = append(statuses, st)
+	}
+	if len(statuses) == 0 {
+		return Status{}, firstErr
+	}
+	return aggregateServiceStatuses(statuses), nil
+}
+
+func getServiceProxy(svc string) (Status, error) {
 	out, err := exec.Command(networksetupBin, "-getwebproxy", svc).Output()
 	if err != nil {
 		return Status{}, err
@@ -94,7 +112,7 @@ func getSystemProxy() (Status, error) {
 		}
 	}
 	if host != "" && port != "" && port != "0" {
-		st.Server = fmt.Sprintf("%s:%s", host, port)
+		st.Server = net.JoinHostPort(host, port)
 	}
 	if autoOut, err := exec.Command(networksetupBin, "-getautoproxyurl", svc).Output(); err == nil {
 		var autoOn bool

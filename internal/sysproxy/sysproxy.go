@@ -393,12 +393,13 @@ func linuxManualCommands(b linuxBackend, tool, home, host string, port int, bypa
 		return linuxGSettingsManualCommands(linuxGSettingsSchema(b), host, port, bypass)
 	}
 	p := strconv.Itoa(port)
+	hostPort := net.JoinHostPort(host, p)
 	noProxy := strings.Join(WithoutWinINetLocal(ParseBypassList(bypass)), ",")
 	cmds := []sysCommand{
 		kdeWriteCommand(tool, home, "NoProxyFor", noProxy),
-		kdeWriteCommand(tool, home, "httpProxy", "http://"+host+":"+p),
-		kdeWriteCommand(tool, home, "httpsProxy", "http://"+host+":"+p),
-		kdeWriteCommand(tool, home, "socksProxy", "socks://"+host+":"+p),
+		kdeWriteCommand(tool, home, "httpProxy", "http://"+hostPort),
+		kdeWriteCommand(tool, home, "httpsProxy", "http://"+hostPort),
+		kdeWriteCommand(tool, home, "socksProxy", "socks://"+hostPort),
 		kdeWriteCommand(tool, home, "ProxyType", "1"),
 		kdeReparseCommand(),
 	}
@@ -420,6 +421,41 @@ func linuxStopCommands(b linuxBackend, tool, home string) []sysCommand {
 		kdeWriteCommand(tool, home, "ProxyType", "0"),
 		kdeReparseCommand(),
 		{Program: "gsettings", Args: []string{"set", "org.gnome.system.proxy", "mode", "none"}, Optional: true},
+	}
+}
+
+func aggregateServiceStatuses(statuses []Status) Status {
+	if len(statuses) == 0 {
+		return Status{}
+	}
+	if len(statuses) == 1 {
+		return statuses[0]
+	}
+	first := statuses[0]
+	firstBypass := strings.ToLower(strings.Join(WithoutWinINetLocal(ParseBypassList(first.Bypass)), ","))
+	allMatch := true
+	anyEnabled := false
+	firstAuto := ""
+	for _, st := range statuses {
+		if st.Enabled {
+			anyEnabled = true
+		}
+		if firstAuto == "" && st.AutoConfigURL != "" {
+			firstAuto = st.AutoConfigURL
+		}
+		if st.Enabled != first.Enabled ||
+			!strings.EqualFold(strings.TrimSpace(st.Server), strings.TrimSpace(first.Server)) ||
+			strings.TrimSpace(st.AutoConfigURL) != strings.TrimSpace(first.AutoConfigURL) ||
+			strings.ToLower(strings.Join(WithoutWinINetLocal(ParseBypassList(st.Bypass)), ",")) != firstBypass {
+			allMatch = false
+		}
+	}
+	if allMatch {
+		return first
+	}
+	return Status{
+		Enabled:       anyEnabled,
+		AutoConfigURL: firstAuto,
 	}
 }
 
