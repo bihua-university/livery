@@ -153,16 +153,12 @@ func SegmentedFunc(p theme.Palette, ts theme.TypeScale, selected *ui.Signal[int]
 	pill := newSlidingPill(s.Of(
 		s.Radius(theme.RadiusMD),
 		s.Background(p.TabActive),
-		s.BorderWidth(1),
-		s.BorderColor(p.TabBorder),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.10)}),
+		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)}),
 	))
 	seg.Group.Style(
 		s.Background(p.Tab),
-		s.BorderWidth(1),
-		s.BorderColor(p.TabBorder),
 		s.Radius(theme.RadiusLG),
-		s.Padding(2),
+		s.Padding(3),
 		s.Gap(2),
 	).Children(func() {
 		for i, lbl := range labels {
@@ -175,7 +171,7 @@ func SegmentedFunc(p theme.Palette, ts theme.TypeScale, selected *ui.Signal[int]
 				s.FontSize(ts.SM),
 				s.FontWeight(s.Medium),
 				s.TextColor(p.ForegroundSubtle),
-				s.Hover(s.Background(p.Hover)),
+				s.Hover(s.TextColor(p.Foreground)),
 				s.Checked(s.Background(s.Transparent), s.TextColor(p.Foreground), s.FontWeight(s.Semibold)),
 			).Label(lbl).Children(func() {
 				ui.Show(func() bool { return selected.Get() == i }, func() {
