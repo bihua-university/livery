@@ -154,7 +154,12 @@ func DownloadLatestTo(ctx context.Context, targetDir, targetName string, opts Co
 		destName = archiveTargetName
 	}
 	destPath := filepath.Join(targetDir, destName)
-	tmpPath := destPath + ".tmp"
+	tmpFile, err := os.CreateTemp(targetDir, ".livery-core-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
 
 	switch {
 	case strings.HasSuffix(assetName, ".zip"):

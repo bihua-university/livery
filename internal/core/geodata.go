@@ -335,11 +335,11 @@ func downloadFileAtomic(ctx context.Context, client *http.Client, rawURL, destPa
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	tmpPath := destPath + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, err := os.CreateTemp(filepath.Dir(destPath), ".livery-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpPath := f.Name()
 	_, copyErr := io.Copy(f, io.LimitReader(resp.Body, 256<<20))
 	closeErr := f.Close()
 	if copyErr != nil {

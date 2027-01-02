@@ -215,6 +215,7 @@ func measureExit(ctx context.Context, pick func(context.Context, string) error, 
 	m.place, _ = trace.Place()
 	if node != model.ExitProbeDirect && trace.IP != "" {
 		m.net, _ = nets.Lookup(trace.IP)
+		nets.Close()
 	}
 	return m, nil
 }
@@ -296,6 +297,9 @@ func (a *App) DownloadASNDatabase() {
 	nets, run := a.exitNet, a.exitMeasureRun
 	a.DownloadingASN = true
 	go func() {
+		if nets != nil {
+			nets.Close()
+		}
 		_, err := core.DownloadASNDatabase(context.Background(), settings, dataDir, running)
 		named := make(map[string]asn.Network, len(addresses))
 		if err == nil {

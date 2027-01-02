@@ -154,3 +154,48 @@ func TestDownloadFileWithFallbackAndStartupEnsure(t *testing.T) {
 		t.Fatalf("expected zero HTTP requests when file exists, got %v", hits)
 	}
 }
+
+func TestDownloadFileAtomicIsolatedTempPathsUnderCancelOverlap(t *testing.T) {
+	startedFirst := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("partial"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			close(startedFirst)
+			select {
+			case <-releaseFirst:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_, _ = w.Write([]byte("replacement-payload"))
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "geoip.metadb")
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1Ch := make(chan error, 1)
+	go func() {
+		err1Ch <- downloadFileAtomic(ctx1, srv.Client(), srv.URL+"/slow", dest)
+	}()
+
+	<-startedFirst
+	cancel1()
+	// Start the replacement download immediately while the first goroutine is tearing down.
+	if err := downloadFileAtomic(context.Background(), srv.Client(), srv.URL+"/fast", dest); err != nil {
+		t.Fatalf("replacement downloadFileAtomic failed: %v", err)
+	}
+	close(releaseFirst)
+	if err := <-err1Ch; err == nil {
+		t.Fatal("expected canceled first download to return an error")
+	}
+
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "replacement-payload" {
+		t.Fatalf("unexpected destination contents after overlapping cancel/restart: %q, err=%v", got, err)
+	}
+}

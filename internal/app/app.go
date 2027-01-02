@@ -2622,8 +2622,12 @@ func (a *App) startGeoUpdate(forceRestart bool) {
 
 	a.UpdatingGeo = true
 	a.GeoStatus = a.Tr("正在通过"+a.DownloadSourceLabel(src)+"更新 GeoIP 数据库...", "Updating GeoIP databases via "+a.DownloadSourceLabel(src)+"...")
+	nets := a.exitNet
 
 	go func() {
+		if nets != nil {
+			nets.Close()
+		}
 		files, err := downloadGeoDatabasesFn(ctx, settings, dataDir, running, func(msg string) {
 			if !a.isCurrentGeoGen(gen) || a.shuttingDown.Load() {
 				return
