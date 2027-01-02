@@ -23,12 +23,13 @@ const (
 // Store persists application and core logs to a bounded rotating file on disk
 // so log history does not stay resident in RAM.
 type Store struct {
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	dir      string
 	path     string
 	maxBytes int64
 	file     *os.File
 	size     int64
+	closed   bool
 	rev      atomic.Uint64
 }
 
@@ -88,17 +89,39 @@ func (s *Store) Append(entry model.LogEntry) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.file == nil {
+	if s.closed {
 		return
+	}
+	if s.file == nil {
+		if err := s.openAppendLocked(); err != nil {
+			return
+		}
 	}
 	if s.size+int64(len(line)) > s.maxBytes {
 		s.rotateLocked()
+		if s.file == nil {
+			return
+		}
 	}
 	n, err := s.file.WriteString(line)
 	if err == nil {
 		s.size += int64(n)
 		s.rev.Add(1)
 	}
+}
+
+func (s *Store) openAppendLocked() error {
+	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	var size int64
+	if st, statErr := f.Stat(); statErr == nil {
+		size = st.Size()
+	}
+	s.file = f
+	s.size = size
+	return nil
 }
 
 func (s *Store) rotateLocked() {
@@ -108,7 +131,12 @@ func (s *Store) rotateLocked() {
 	}
 	backup := s.path + ".1"
 	_ = os.Remove(backup)
-	_ = os.Rename(s.path, backup)
+	renameErr := os.Rename(s.path, backup)
+	if renameErr != nil && !os.IsNotExist(renameErr) {
+		// Preserve existing log content if renaming failed transiently instead of truncating it.
+		_ = s.openAppendLocked()
+		return
+	}
 	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err == nil {
 		s.file = f
@@ -120,6 +148,9 @@ func (s *Store) rotateLocked() {
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	if s.file != nil {
 		_ = s.file.Close()
 		s.file = nil
@@ -139,6 +170,7 @@ func (s *Store) Clear() error {
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
 	if s.file != nil {
 		err := s.file.Close()
 		s.file = nil
@@ -154,6 +186,9 @@ func (s *Store) Tail(limit int, levelFilter, query string) ([]model.LogEntry, er
 	}
 	wantLevel := strings.ToLower(strings.TrimSpace(levelFilter))
 	q := strings.ToLower(strings.TrimSpace(query))
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	f, err := os.Open(s.path)
 	if err != nil {
