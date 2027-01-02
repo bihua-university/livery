@@ -3,10 +3,12 @@
 package core
 
 import (
+	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -80,9 +82,13 @@ func TestWindowsProcessGuardKillsChildOnJobClose(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	cmd := exec.Command(exe, "run")
-	cmd.Env = append(os.Environ(), "LIVERY_TEST_HELPER=1")
+	cmd := exec.Command(exe, "-d")
+	cmd.Env = append(os.Environ(), "LIVERY_TEST_HELPER=1", "LIVERY_TEST_MODE_FILE=")
 	configureCommand(cmd)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start helper child: %v", err)
 	}
@@ -91,6 +97,23 @@ func TestWindowsProcessGuardKillsChildOnJobClose(t *testing.T) {
 			_ = cmd.Process.Kill()
 		}
 	}()
+
+	readyCh := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		if sc.Scan() {
+			readyCh <- sc.Text()
+		}
+		close(readyCh)
+	}()
+	select {
+	case line, ok := <-readyCh:
+		if !ok || !strings.Contains(line, "mihomo started") {
+			t.Fatalf("helper child did not report startup, got %q (ok=%v)", line, ok)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for helper child startup output")
+	}
 
 	guard := attachProcessGuard(cmd)
 	if guard == nil {
@@ -101,6 +124,13 @@ func TestWindowsProcessGuardKillsChildOnJobClose(t *testing.T) {
 	go func() {
 		waitCh <- cmd.Wait()
 	}()
+
+	// Confirm the child stays alive before closing the Job Object handle.
+	select {
+	case err := <-waitCh:
+		t.Fatalf("helper child exited prematurely before guard.Close(): %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
 
 	// Closing the job handle without explicitly calling Process.Kill simulates
 	// the OS closing Livery's handles on crash, Task Manager kill, or updater exit.

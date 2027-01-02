@@ -23,6 +23,8 @@ var (
 	disconnectPipe    = kernel32.NewProc("DisconnectNamedPipe")
 )
 
+const testErrorPipeConnected = windows.Errno(535)
+
 func createTestNamedPipe(t *testing.T, name string) windows.Handle {
 	t.Helper()
 	namePtr, err := windows.UTF16PtrFromString(name)
@@ -30,12 +32,11 @@ func createTestNamedPipe(t *testing.T, name string) windows.Handle {
 		t.Fatalf("UTF16PtrFromString: %v", err)
 	}
 	const (
-		pipeAccessDuplex    = 0x00000003
-		pipeTypeByte        = 0x00000000
-		pipeReadmodeByte    = 0x00000000
-		pipeWait            = 0x00000000
-		pipeUnlimitedInst   = 255
-		errorPipeConnected  = windows.Errno(535)
+		pipeAccessDuplex  = 0x00000003
+		pipeTypeByte      = 0x00000000
+		pipeReadmodeByte  = 0x00000000
+		pipeWait          = 0x00000000
+		pipeUnlimitedInst = 255
 	)
 	r, _, callErr := createNamedPipeW.Call(
 		uintptr(unsafe.Pointer(namePtr)),
@@ -51,7 +52,6 @@ func createTestNamedPipe(t *testing.T, name string) windows.Handle {
 	if h == windows.InvalidHandle {
 		t.Fatalf("CreateNamedPipeW: %v", callErr)
 	}
-	_ = errorPipeConnected
 	return h
 }
 
@@ -70,11 +70,11 @@ func TestWindowsServiceBackendNamedPipeRoundTrip(t *testing.T) {
 
 	// Minimal fake server speaking the exact NDJSON protocol over a real Windows Named Pipe.
 	serveConn := func(h windows.Handle) {
+		f := os.NewFile(uintptr(h), pipeName)
 		defer func() {
 			_, _, _ = disconnectPipe.Call(uintptr(h))
-			_ = windows.CloseHandle(h)
+			_ = f.Close()
 		}()
-		f := os.NewFile(uintptr(h), pipeName)
 		sc := bufio.NewScanner(f)
 		if !sc.Scan() {
 			return
@@ -119,19 +119,29 @@ func TestWindowsServiceBackendNamedPipeRoundTrip(t *testing.T) {
 	}
 
 	// Accept 3 connections: status/memory, start session, and stop control call.
-	accepted := make(chan struct{}, 3)
-	for range 3 {
+	var acceptWG sync.WaitGroup
+	handles := make([]windows.Handle, 3)
+	for i := range handles {
 		h := createTestNamedPipe(t, pipeName)
+		handles[i] = h
+		acceptWG.Add(1)
 		go func(handle windows.Handle) {
+			defer acceptWG.Done()
 			ok, _, err := connectNamedPipe.Call(uintptr(handle), 0)
-			if ok == 0 && err != windows.Errno(535) {
+			if ok == 0 && err != testErrorPipeConnected {
 				_ = windows.CloseHandle(handle)
 				return
 			}
-			accepted <- struct{}{}
 			serveConn(handle)
 		}(h)
 	}
+	t.Cleanup(func() {
+		signalStop()
+		for _, h := range handles {
+			_ = windows.CancelIoEx(h, nil)
+		}
+		acceptWG.Wait()
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -193,7 +203,7 @@ func TestWindowsServiceBackendCancelUnblocksStalledPipe(t *testing.T) {
 		h := createTestNamedPipe(t, pipeName)
 		go func(handle windows.Handle) {
 			ok, _, err := connectNamedPipe.Call(uintptr(handle), 0)
-			if ok == 0 && err != windows.Errno(535) {
+			if ok == 0 && err != testErrorPipeConnected {
 				_ = windows.CloseHandle(handle)
 				return
 			}

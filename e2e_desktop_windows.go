@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -79,15 +80,10 @@ func startE2EProcess(desktop *e2eDesktop, binPath string, env []string, args ...
 	if err != nil {
 		return nil, err
 	}
-	var envUTF16 []uint16
-	for _, kv := range env {
-		u, err := syscall.UTF16FromString(kv)
-		if err != nil {
-			return nil, err
-		}
-		envUTF16 = append(envUTF16, u...)
+	envUTF16, err := buildWindowsEnvBlock(env)
+	if err != nil {
+		return nil, err
 	}
-	envUTF16 = append(envUTF16, 0)
 
 	var si windows.StartupInfo
 	si.Cb = uint32(unsafe.Sizeof(si))
@@ -104,6 +100,45 @@ func startE2EProcess(desktop *e2eDesktop, binPath string, env []string, args ...
 	}
 	_ = windows.CloseHandle(pi.Thread)
 	return &e2eProcess{path: binPath, env: env, handle: pi.Process}, nil
+}
+
+// buildWindowsEnvBlock deduplicates environment entries case-insensitively (last value wins,
+// matching Go's os/exec behavior on Windows), sorts keys, and encodes a double-NUL UTF-16 block.
+func buildWindowsEnvBlock(env []string) ([]uint16, error) {
+	dedup := make([]string, 0, len(env))
+	byKey := make(map[string]int, len(env))
+	for _, kv := range env {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.ToUpper(kv[:eq])
+		if idx, ok := byKey[key]; ok {
+			dedup[idx] = kv
+			continue
+		}
+		byKey[key] = len(dedup)
+		dedup = append(dedup, kv)
+	}
+	slices.SortFunc(dedup, func(a, b string) int {
+		ka, _, _ := strings.Cut(a, "=")
+		kb, _, _ := strings.Cut(b, "=")
+		return strings.Compare(strings.ToUpper(ka), strings.ToUpper(kb))
+	})
+
+	var block []uint16
+	for _, kv := range dedup {
+		u, err := syscall.UTF16FromString(kv)
+		if err != nil {
+			return nil, err
+		}
+		block = append(block, u...)
+	}
+	if len(block) == 0 {
+		block = append(block, 0)
+	}
+	block = append(block, 0)
+	return block, nil
 }
 
 func (p *e2eProcess) Kill() error {
