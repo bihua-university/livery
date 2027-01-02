@@ -170,13 +170,13 @@ func shell(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 func buildSidebar(a *app.App, p theme.Palette, ts theme.TypeScale, bar ui.Reader[ui.TitleBar]) {
 	ui.Column().Style(
-		s.Width(124),
+		s.Width(144),
 		s.NoShrink(true),
 		s.Background(p.Sidebar),
-		s.Padding(func() s.Edges { return s.Pad(max(bar.Get().Bottom, 10), 8, 10, 8) }),
-		s.Gap(10),
+		s.Padding(func() s.Edges { return s.Pad(max(bar.Get().Bottom, 12), 10, 12, 10) }),
+		s.Gap(12),
 	).Children(func() {
-		ui.Row().Style(s.Padding(4, 4), s.Gap(8)).DragWindow().Children(func() {
+		ui.Row().Style(s.Padding(4, 9), s.Gap(9)).DragWindow().Children(func() {
 			ui.Box().Style(
 				s.Width(22), s.Height(22),
 				s.Radius(theme.RadiusMD),

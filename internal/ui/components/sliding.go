@@ -7,6 +7,10 @@ import (
 	"github.com/bihua-university/livery/internal/theme"
 )
 
+// Sidebar inactive text color: slightly richer than generic muted copy so navigation items stay
+// crisp and scannable while the active capsule remains clearly distinct.
+var navIdleFg = s.LightDark(s.RGBA(23, 23, 23, 0.78), s.RGBA(245, 245, 245, 0.80))
+
 // NavItem describes one entry in a vertical sliding navigation list.
 type NavItem struct {
 	ID    string
@@ -17,13 +21,14 @@ type NavItem struct {
 	Badge func() string
 }
 
-// SlidingNav renders a vertical navigation list with a spring-animated active pill indicator.
-// active returns the chosen item's ID, following the App's state, and onSelect runs as the
-// user chooses another.
+// SlidingNav renders a vertical navigation list with a spring-animated borderless capsule
+// indicator. active returns the chosen item's ID, following the App's state, and onSelect
+// runs as the user chooses another.
 func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active func() string, onSelect func(id string)) {
 	const (
-		itemHeight float32 = 34
-		itemGap    float32 = 2
+		itemHeight float32 = 36
+		itemGap    float32 = 4
+		itemRadius float32 = 10
 	)
 	activeID := ui.NewMemo(active)
 	selected := ui.NewSelector(activeID)
@@ -39,7 +44,7 @@ func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active fun
 	activeStyle := s.Of(s.TextColor(p.Foreground), s.FontWeight(s.Semibold))
 	hoverStyle := s.Hover(s.Background(p.Hover))
 	ui.Column().Key("sliding-nav").Style(s.Grow(1), s.Gap(itemGap)).Children(func() {
-		// Paint the active pill as a sibling before all nav buttons so its opaque
+		// Paint the active capsule as a sibling before all nav buttons so its opaque
 		// background never covers earlier tabs while gliding downward.
 		ui.Show(func() bool { return activeIndex.Get() >= 0 }, func() {
 			ui.Box().Key("sliding-nav-pill").Style(
@@ -47,10 +52,8 @@ func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active fun
 				s.Left(0), s.Right(0),
 				s.Height(itemHeight),
 				s.Top(func() float32 { return float32(max(activeIndex.Get(), 0)) * (itemHeight + itemGap) }),
-				s.Radius(theme.RadiusLG),
+				s.Radius(itemRadius),
 				s.Background(p.NavActive),
-				s.BorderWidth(1),
-				s.BorderColor(p.Border),
 				ui.Animate(&ui.Transition{Animation: ui.Snappy, Position: true}),
 			)
 		})
@@ -58,12 +61,12 @@ func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active fun
 			id := item.ID
 			ui.ButtonBase().Key("nav-"+id).Style(
 				s.Height(itemHeight),
-				s.Padding(0, 8),
-				s.Gap(8),
-				s.Radius(theme.RadiusLG),
+				s.Padding(0, 12),
+				s.Gap(10),
+				s.Radius(itemRadius),
 				s.Justify(s.Start),
 				s.Cursor(s.CursorPointer),
-				s.TextColor(p.ForegroundSubtle),
+				s.TextColor(navIdleFg),
 				s.Dynamic(func() s.Attr {
 					if selected.Is(id) {
 						return activeStyle
@@ -79,9 +82,15 @@ func SlidingNav(p theme.Palette, ts theme.TypeScale, items []NavItem, active fun
 						return b != "" && b != "0"
 					}
 					ui.Show(shown, func() {
-						ui.Box().Style(s.Background(p.Tag), s.Radius(theme.RadiusSM), s.Padding(1, 5)).Children(func() {
-							ui.Text(item.Badge).Style(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.ForegroundSubtle), s.FontWeight(s.Regular))
-						})
+						ui.Text(item.Badge).Style(
+							s.FontSize(ts.XS),
+							s.Font(theme.MonoFont()),
+							s.FontFeatures("tnum"),
+							s.TextColor(p.ForegroundSubtle),
+							s.FontWeight(s.Regular),
+							s.NoShrink(true),
+							s.SingleLine(true),
+						)
 					})
 				}
 			})
