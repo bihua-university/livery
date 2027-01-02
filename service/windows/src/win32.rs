@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_NO_DATA,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_CALL_NOT_IMPLEMENTED, ERROR_IO_PENDING, ERROR_NO_DATA,
     ERROR_PIPE_CONNECTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
     ERROR_SERVICE_NOT_ACTIVE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR,
     WAIT_OBJECT_0,
@@ -77,7 +77,7 @@ const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
 /// Users can read and execute the binary (for version probes) but cannot modify or replace it.
 const PROTECTED_DIR_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;AU)";
 
-type ServiceEntryFn = fn(EventSignal);
+type ServiceEntryFn = fn(EventSignal, fn()) -> Result<(), String>;
 
 static SERVICE_ENTRY: OnceLock<ServiceEntryFn> = OnceLock::new();
 static SERVICE_STOP: OnceLock<Mutex<Option<EventSignal>>> = OnceLock::new();
@@ -173,6 +173,53 @@ pub struct PipeHandle {
     handle: Arc<OwnedHandle>,
 }
 
+/// Waits for an in-flight overlapped operation on `handle` or cancels it when `cancel` fires.
+/// Returns `Ok(None)` when canceled, or `Ok(Some(bytes))` on completion.
+///
+/// # Safety
+/// `handle` must be a valid overlapped Win32 handle, `ov` and its associated buffers must remain
+/// alive until this function returns, and `io_ev` must be the manual-reset event set in `ov.hEvent`.
+unsafe fn wait_overlapped_cancelable(
+    handle: HANDLE,
+    ov: &OVERLAPPED,
+    io_ev: HANDLE,
+    cancel: Option<&EventSignal>,
+) -> io::Result<Option<u32>> {
+    let mut transferred = 0u32;
+    if let Some(cancel) = cancel {
+        let handles = [io_ev, cancel.raw()];
+        // SAFETY: Both event handles remain valid for the duration of the wait.
+        let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+        if waited == WAIT_OBJECT_1 {
+            // SAFETY: Cancel only this `ov` and wait synchronously so the kernel releases caller buffers.
+            unsafe {
+                let _ = CancelIoEx(handle, ov);
+                let _ = GetOverlappedResult(handle, ov, &mut transferred, 1);
+            }
+            return Ok(None);
+        }
+        if waited != WAIT_OBJECT_0 {
+            unsafe {
+                let _ = CancelIoEx(handle, ov);
+                let _ = GetOverlappedResult(handle, ov, &mut transferred, 1);
+            }
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `io_ev` signaled completion of `ov`.
+        let done = unsafe { GetOverlappedResult(handle, ov, &mut transferred, 0) };
+        if done == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        return Ok(Some(transferred));
+    }
+    // SAFETY: Caller requested an uncanceled synchronous wait for this overlapped operation.
+    let done = unsafe { GetOverlappedResult(handle, ov, &mut transferred, 1) };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(transferred))
+}
+
 impl PipeHandle {
     pub fn new_event() -> io::Result<PipeEvent> {
         create_manual_event()
@@ -201,7 +248,7 @@ impl PipeHandle {
         let want = u32::try_from(buf.len()).unwrap_or(u32::MAX);
         let mut read = 0u32;
         // SAFETY: `self.handle.0` is an overlapped pipe handle; `buf` and `ov` stay valid until
-        // the operation completes or is cancelled and drained via `GetOverlappedResult(..., 1)`.
+        // the operation completes or is cancelled and drained via `wait_overlapped_cancelable`.
         let ok = unsafe { ReadFile(self.handle.0, buf.as_mut_ptr(), want, &mut read, &mut ov) };
         if ok != 0 {
             return Ok(read as usize);
@@ -213,40 +260,37 @@ impl PipeHandle {
             _ => return Err(io::Error::from_raw_os_error(err as i32)),
         }
 
-        let handles = [io_ev.0.0, cancel.raw()];
-        // SAFETY: Both event handles remain valid for the duration of the wait.
-        let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
-        if waited == WAIT_OBJECT_1 {
-            // SAFETY: Cancel only this `ov` and wait synchronously so the kernel releases `buf`/`ov`.
-            unsafe {
-                let _ = CancelIoEx(self.handle.0, &ov);
-                let _ = GetOverlappedResult(self.handle.0, &ov, &mut read, 1);
+        // SAFETY: `self.handle.0`, `buf`, and `ov` remain valid until `wait_overlapped_cancelable` returns.
+        match unsafe { wait_overlapped_cancelable(self.handle.0, &ov, io_ev.0.0, Some(cancel)) } {
+            Ok(Some(n)) => Ok(n as usize),
+            Ok(None) => Ok(0),
+            Err(err)
+                if matches!(
+                    err.raw_os_error().map(|c| c as u32),
+                    Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA)
+                ) =>
+            {
+                Ok(0)
             }
-            return Ok(0);
+            Err(err) => Err(err),
         }
-        if waited != WAIT_OBJECT_0 {
-            unsafe {
-                let _ = CancelIoEx(self.handle.0, &ov);
-                let _ = GetOverlappedResult(self.handle.0, &ov, &mut read, 1);
-            }
-            return Err(io::Error::last_os_error());
-        }
-
-        // SAFETY: `io_ev` signaled completion of `ov`.
-        let done = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut read, 0) };
-        if done == 0 {
-            let code = unsafe { GetLastError() };
-            if code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA {
-                return Ok(0);
-            }
-            return Err(io::Error::from_raw_os_error(code as i32));
-        }
-        Ok(read as usize)
     }
 
-    /// Writes all bytes using overlapped I/O so concurrent reads never block writes.
-    pub fn write_all(&self, mut data: &[u8], io_ev: &PipeEvent) -> io::Result<()> {
+    /// Writes all bytes using overlapped I/O so concurrent reads never block writes,
+    /// canceling promptly when `cancel` fires.
+    pub fn write_all_cancelable(
+        &self,
+        mut data: &[u8],
+        io_ev: &PipeEvent,
+        cancel: Option<&EventSignal>,
+    ) -> io::Result<()> {
         while !data.is_empty() {
+            if cancel.is_some_and(EventSignal::is_signaled) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "pipe write canceled",
+                ));
+            }
             // SAFETY: `io_ev.0.0` is a valid manual-reset event owned by the caller's writer thread.
             unsafe {
                 let _ = ResetEvent(io_ev.0.0);
@@ -257,7 +301,7 @@ impl PipeHandle {
 
             let chunk = u32::try_from(data.len()).unwrap_or(u32::MAX);
             let mut written = 0u32;
-            // SAFETY: `data` and `ov` stay alive until the overlapped write finishes.
+            // SAFETY: `data` and `ov` stay alive until the overlapped write completes or is canceled.
             let ok =
                 unsafe { WriteFile(self.handle.0, data.as_ptr(), chunk, &mut written, &mut ov) };
             if ok == 0 {
@@ -265,10 +309,16 @@ impl PipeHandle {
                 if err != ERROR_IO_PENDING {
                     return Err(io::Error::from_raw_os_error(err as i32));
                 }
-                // SAFETY: Wait synchronously for this overlapped write to complete.
-                let done = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut written, 1) };
-                if done == 0 {
-                    return Err(io::Error::last_os_error());
+                // SAFETY: `self.handle.0`, `data`, and `ov` remain valid until completion/cancellation.
+                match unsafe { wait_overlapped_cancelable(self.handle.0, &ov, io_ev.0.0, cancel) }?
+                {
+                    Some(n) => written = n,
+                    None => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "pipe write canceled",
+                        ));
+                    }
                 }
             }
             if written == 0 {
@@ -280,6 +330,12 @@ impl PipeHandle {
             data = &data[written as usize..];
         }
         Ok(())
+    }
+
+    /// Writes all bytes using overlapped I/O without cancellation (used by tests).
+    #[cfg(test)]
+    pub fn write_all(&self, data: &[u8], io_ev: &PipeEvent) -> io::Result<()> {
+        self.write_all_cancelable(data, io_ev, None)
     }
 }
 
@@ -356,32 +412,14 @@ impl PipeServer {
             }
         }
 
-        let handles = [io_ev.0, stop.raw()];
-        // SAFETY: Both event handles remain valid while waiting.
-        let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
-        let mut dummy = 0u32;
-        if waited == WAIT_OBJECT_1 {
-            unsafe {
-                let _ = CancelIoEx(self.handle.0, &ov);
-                let _ = GetOverlappedResult(self.handle.0, &ov, &mut dummy, 1);
-            }
-            return Ok(None);
+        // SAFETY: `self.handle.0` and `ov` remain valid until `wait_overlapped_cancelable` returns.
+        match unsafe { wait_overlapped_cancelable(self.handle.0, &ov, io_ev.0, Some(stop)) } {
+            Ok(Some(_)) => Ok(Some(PipeHandle {
+                handle: Arc::new(self.handle),
+            })),
+            Ok(None) => Ok(None),
+            Err(err) => Err(format!("ConnectNamedPipe: {err}")),
         }
-        if waited != WAIT_OBJECT_0 {
-            unsafe {
-                let _ = CancelIoEx(self.handle.0, &ov);
-                let _ = GetOverlappedResult(self.handle.0, &ov, &mut dummy, 1);
-            }
-            return Err(last_os_error("WaitForMultipleObjects(ConnectNamedPipe)"));
-        }
-
-        let done = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut dummy, 0) };
-        if done == 0 {
-            return Err(last_os_error("GetOverlappedResult(ConnectNamedPipe)"));
-        }
-        Ok(Some(PipeHandle {
-            handle: Arc::new(self.handle),
-        }))
     }
 }
 
@@ -904,7 +942,14 @@ unsafe extern "system" fn service_ctrl_handler(
             NO_ERROR
         }
         SERVICE_CONTROL_INTERROGATE => NO_ERROR,
-        _ => ERROR_INSUFFICIENT_BUFFER,
+        _ => ERROR_CALL_NOT_IMPLEMENTED,
+    }
+}
+
+fn mark_service_running() {
+    let raw = SERVICE_STATUS_HANDLE_RAW.load(Ordering::Acquire);
+    if raw != 0 {
+        report_service_status(raw as SERVICE_STATUS_HANDLE, SERVICE_RUNNING, 0, 0);
     }
 }
 
@@ -930,14 +975,17 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
         *guard = Some(stop.clone());
     }
 
-    report_service_status(handle, SERVICE_RUNNING, 0, 0);
-    if let Some(entry) = SERVICE_ENTRY.get() {
-        entry(stop);
-    }
+    let exit_code = match SERVICE_ENTRY.get() {
+        Some(entry) => match entry(stop, mark_service_running) {
+            Ok(()) => 0,
+            Err(_) => 1,
+        },
+        None => 1,
+    };
 
     if let Ok(mut guard) = slot.lock() {
         *guard = None;
     }
     SERVICE_STATUS_HANDLE_RAW.store(0, Ordering::Release);
-    report_service_status(handle, SERVICE_STOPPED, 0, 0);
+    report_service_status(handle, SERVICE_STOPPED, exit_code, 0);
 }

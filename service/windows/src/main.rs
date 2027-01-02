@@ -56,6 +56,6 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
     None
 }
 
-fn service_entry(stop: win32::EventSignal) {
-    let _ = server::run_pipe_server(PIPE_NAME, stop);
+fn service_entry(stop: win32::EventSignal, on_ready: fn()) -> Result<(), String> {
+    server::run_pipe_server(PIPE_NAME, stop, on_ready)
 }

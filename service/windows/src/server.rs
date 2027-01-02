@@ -19,6 +19,7 @@ use crate::win32::{
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const LOG_CHANNEL_CAPACITY: usize = 256;
+const STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 struct ActiveCore {
     session_id: u64,
@@ -34,6 +35,7 @@ struct SupervisorState {
 
 #[derive(Clone)]
 pub struct CoreSupervisor {
+    lifecycle: Arc<Mutex<()>>,
     state: Arc<Mutex<SupervisorState>>,
     next_session: Arc<AtomicU64>,
 }
@@ -41,6 +43,7 @@ pub struct CoreSupervisor {
 impl CoreSupervisor {
     pub fn new() -> Self {
         Self {
+            lifecycle: Arc::new(Mutex::new(())),
             state: Arc::new(Mutex::new(SupervisorState {
                 active: None,
                 last_error: String::new(),
@@ -76,6 +79,11 @@ impl CoreSupervisor {
     }
 
     pub fn stop_active(&self) {
+        let _lifecycle = self.lifecycle.lock();
+        self.stop_active_locked();
+    }
+
+    fn stop_active_locked(&self) {
         let prev = self
             .state
             .lock()
@@ -84,6 +92,7 @@ impl CoreSupervisor {
         if let Some(active) = prev {
             active.signal.request_stop();
             active.job.terminate();
+            active.signal.wait_exited(STOP_WAIT_TIMEOUT);
         }
     }
 
@@ -166,13 +175,45 @@ impl SessionSignal {
             self.changed.notify_all();
         }
     }
+
+    fn wait_exited(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let Ok(mut q) = self.queue.lock() else {
+            return;
+        };
+        while !q.child_exited {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Ok((next, _)) = self.changed.wait_timeout(q, remaining) else {
+                break;
+            };
+            q = next;
+        }
+    }
 }
 
 /// Runs the local Named Pipe accept loop until `stop` is signaled.
-pub fn run_pipe_server(pipe_name: &str, stop: EventSignal) -> Result<(), String> {
+/// `on_ready` is invoked immediately after the initial listening pipe is created.
+pub fn run_pipe_server(
+    pipe_name: &str,
+    stop: EventSignal,
+    on_ready: impl FnOnce(),
+) -> Result<(), String> {
+    run_pipe_server_with(pipe_name, stop, on_ready, validate_start)
+}
+
+fn run_pipe_server_with(
+    pipe_name: &str,
+    stop: EventSignal,
+    on_ready: impl FnOnce(),
+    validator: StartValidator,
+) -> Result<(), String> {
     let supervisor = CoreSupervisor::new();
     let mut active_sessions = Vec::<Arc<SessionSignal>>::new();
     let mut server = PipeServer::create(pipe_name, true)?;
+    on_ready();
 
     loop {
         let connected = match server.accept(&stop) {
@@ -195,7 +236,7 @@ pub fn run_pipe_server(pipe_name: &str, stop: EventSignal) -> Result<(), String>
         let signal = Arc::new(SessionSignal::new(cancel_io));
         active_sessions.push(Arc::clone(&signal));
         let _ = thread::Builder::new().spawn(move || {
-            handle_client(connected, sup, stop_clone, signal, validate_start);
+            handle_client(connected, sup, stop_clone, signal, validator);
         });
     }
 
@@ -235,6 +276,7 @@ fn handle_client(
             let _ = write_response(
                 &pipe,
                 &write_ev,
+                Some(&service_stop),
                 &Response::Error {
                     message: format!("invalid request JSON: {err}"),
                 },
@@ -247,13 +289,13 @@ fn handle_client(
     match req {
         Request::Version | Request::Status => {
             let resp = supervisor.status_response();
-            let _ = write_response(&pipe, &write_ev, &resp);
+            let _ = write_response(&pipe, &write_ev, Some(&service_stop), &resp);
             signal.cancel_io.signal();
         }
         Request::Stop => {
             supervisor.stop_active();
             let resp = supervisor.status_response();
-            let _ = write_response(&pipe, &write_ev, &resp);
+            let _ = write_response(&pipe, &write_ev, Some(&service_stop), &resp);
             signal.cancel_io.signal();
         }
         Request::Start {
@@ -264,12 +306,25 @@ fn handle_client(
             let validated = match validator(&binary_path, &config_path, &work_dir) {
                 Ok(v) => v,
                 Err(message) => {
-                    let _ = write_response(&pipe, &write_ev, &Response::Error { message });
+                    let _ = write_response(
+                        &pipe,
+                        &write_ev,
+                        Some(&service_stop),
+                        &Response::Error { message },
+                    );
                     signal.cancel_io.signal();
                     return;
                 }
             };
-            run_core_session(validated, reader, pipe, write_ev, supervisor, signal);
+            run_core_session(
+                validated,
+                reader,
+                pipe,
+                write_ev,
+                supervisor,
+                service_stop,
+                signal,
+            );
         }
     }
 }
@@ -280,77 +335,104 @@ fn run_core_session(
     pipe: PipeHandle,
     write_ev: PipeEvent,
     supervisor: CoreSupervisor,
+    service_stop: EventSignal,
     signal: Arc<SessionSignal>,
 ) {
-    supervisor.stop_active();
-
-    let mut cmd = Command::new(&validated.binary_path);
-    cmd.args(&validated.args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) => {
-            let msg = format!("failed to spawn core: {err}");
-            let _ = write_response(&pipe, &write_ev, &Response::Error { message: msg });
+    let (session_id, job) = {
+        let Ok(_lifecycle) = supervisor.lifecycle.lock() else {
+            signal.cancel_io.signal();
+            return;
+        };
+        if service_stop.is_signaled() || signal.cancel_io.is_signaled() {
             signal.cancel_io.signal();
             return;
         }
-    };
+        supervisor.stop_active_locked();
 
-    let pid = child.id();
-    let job = match ProcessJob::assign_pid(pid) {
-        Ok(j) => Arc::new(j),
-        Err(err) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = write_response(
-                &pipe,
-                &write_ev,
-                &Response::Error {
-                    message: format!("failed to attach process guard: {err}"),
-                },
-            );
-            signal.cancel_io.signal();
-            return;
+        let mut cmd = Command::new(&validated.binary_path);
+        cmd.args(&validated.args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                let msg = format!("failed to spawn core: {err}");
+                let _ = write_response(
+                    &pipe,
+                    &write_ev,
+                    Some(&service_stop),
+                    &Response::Error { message: msg },
+                );
+                signal.cancel_io.signal();
+                return;
+            }
+        };
+
+        let pid = child.id();
+        let job = match ProcessJob::assign_pid(pid) {
+            Ok(j) => Arc::new(j),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = write_response(
+                    &pipe,
+                    &write_ev,
+                    Some(&service_stop),
+                    &Response::Error {
+                        message: format!("failed to attach process guard: {err}"),
+                    },
+                );
+                signal.cancel_io.signal();
+                return;
+            }
+        };
+
+        let session_id = supervisor.next_session.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut guard) = supervisor.state.lock() {
+            guard.last_error.clear();
+            guard.active = Some(ActiveCore {
+                session_id,
+                pid,
+                job: Arc::clone(&job),
+                signal: Arc::clone(&signal),
+            });
         }
-    };
 
-    let session_id = supervisor.next_session.fetch_add(1, Ordering::Relaxed);
-    if let Ok(mut guard) = supervisor.state.lock() {
-        guard.last_error.clear();
-        guard.active = Some(ActiveCore {
-            session_id,
-            pid,
-            job: Arc::clone(&job),
-            signal: Arc::clone(&signal),
+        if let Some(stdout) = child.stdout.take() {
+            spawn_log_pump(stdout, LogStream::Stdout, Arc::clone(&signal));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            spawn_log_pump(stderr, LogStream::Stderr, Arc::clone(&signal));
+        }
+
+        // Start child exit monitoring before releasing the lifecycle lock so any subsequent
+        // stop_active() can wait deterministically for teardown to finish.
+        let waiter_signal = Arc::clone(&signal);
+        let _ = thread::Builder::new().spawn(move || {
+            let code = child.wait().ok().and_then(|s| s.code());
+            waiter_signal.mark_exited(code);
         });
-    }
 
-    if write_response(&pipe, &write_ev, &Response::Started { pid }).is_err() {
-        signal.request_stop();
-        job.terminate();
-        let _ = child.wait();
-        supervisor.clear_if_session(session_id, None);
-        return;
-    }
+        if write_response(
+            &pipe,
+            &write_ev,
+            Some(&service_stop),
+            &Response::Started { pid },
+        )
+        .is_err()
+        {
+            signal.request_stop();
+            job.terminate();
+            signal.wait_exited(STOP_WAIT_TIMEOUT);
+            supervisor.clear_if_session(session_id, None);
+            return;
+        }
 
-    if let Some(stdout) = child.stdout.take() {
-        spawn_log_pump(stdout, LogStream::Stdout, Arc::clone(&signal));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        spawn_log_pump(stderr, LogStream::Stderr, Arc::clone(&signal));
-    }
-
-    // Monitor child exit on a dedicated thread so the session loop wakes immediately via Condvar.
-    let waiter_signal = Arc::clone(&signal);
-    let _ = thread::Builder::new().spawn(move || {
-        let code = child.wait().ok().and_then(|s| s.code());
-        waiter_signal.mark_exited(code);
-    });
+        (session_id, job)
+    };
 
     // Monitor the client pipe for EOF, broken pipe, or an explicit Stop request.
     reader.cancel = signal.cancel_io.clone();
@@ -404,7 +486,14 @@ fn run_core_session(
             if looks_like_error(&line) {
                 last_err_line.clone_from(&line);
             }
-            if write_response(&pipe, &write_ev, &Response::Log { stream, line }).is_err() {
+            if write_response(
+                &pipe,
+                &write_ev,
+                Some(&signal.cancel_io),
+                &Response::Log { stream, line },
+            )
+            .is_err()
+            {
                 stopped_by_control = true;
                 break;
             }
@@ -422,6 +511,7 @@ fn run_core_session(
     if stopped_by_control {
         signal.request_stop();
         job.terminate();
+        signal.wait_exited(STOP_WAIT_TIMEOUT);
     } else {
         // Briefly drain trailing error lines emitted right before core exit.
         let deadline = Instant::now() + Duration::from_millis(200);
@@ -454,7 +544,14 @@ fn run_core_session(
                 if looks_like_error(&line) {
                     last_err_line.clone_from(&line);
                 }
-                if write_response(&pipe, &write_ev, &Response::Log { stream, line }).is_err() {
+                if write_response(
+                    &pipe,
+                    &write_ev,
+                    Some(&service_stop),
+                    &Response::Log { stream, line },
+                )
+                .is_err()
+                {
                     failed = true;
                     break;
                 }
@@ -489,6 +586,7 @@ fn run_core_session(
     let _ = write_response(
         &pipe,
         &write_ev,
+        Some(&service_stop),
         &Response::Exited {
             code: exit_code,
             stopped: stopped_by_control,
@@ -585,11 +683,16 @@ impl PipeLineReader {
     }
 }
 
-fn write_response(pipe: &PipeHandle, ev: &PipeEvent, resp: &Response) -> io::Result<()> {
+fn write_response(
+    pipe: &PipeHandle,
+    ev: &PipeEvent,
+    cancel: Option<&EventSignal>,
+    resp: &Response,
+) -> io::Result<()> {
     let mut line =
         serde_json::to_string(resp).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     line.push('\n');
-    pipe.write_all(line.as_bytes(), ev)
+    pipe.write_all_cancelable(line.as_bytes(), ev, cancel)
 }
 
 #[cfg(test)]
@@ -605,7 +708,16 @@ mod tests {
 
     impl TestClient {
         fn connect(pipe_name: &str) -> Result<Self, Box<dyn std::error::Error>> {
-            let pipe = connect_pipe_client(pipe_name)?;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let pipe = loop {
+                match connect_pipe_client(pipe_name) {
+                    Ok(p) => break p,
+                    Err(e) if e.raw_os_error() == Some(231) && Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            };
             Ok(Self {
                 reader: PipeLineReader::new(
                     pipe.clone(),
@@ -656,34 +768,41 @@ mod tests {
     ) -> thread::JoinHandle<Result<(), String>> {
         let pipe = pipe_name.to_string();
         let stop = stop.clone();
-        thread::spawn(move || {
-            let supervisor = CoreSupervisor::new();
-            let mut server = PipeServer::create(&pipe, true)?;
-            let mut sessions = Vec::<Arc<SessionSignal>>::new();
-            while let Some(connected) = server.accept(&stop)? {
-                server = PipeServer::create(&pipe, false)?;
-                let sup = supervisor.clone();
-                let sstop = stop.clone();
-                let sig = Arc::new(SessionSignal::new(EventSignal::new()?));
-                sessions.push(Arc::clone(&sig));
-                thread::spawn(move || {
-                    handle_client(connected, sup, sstop, sig, |bin, script, _| {
-                        if bin != r"C:\Windows\System32\cmd.exe" {
-                            return Err("rejected by test validator".to_string());
-                        }
-                        Ok(ValidatedStart {
-                            binary_path: std::path::PathBuf::from(bin),
-                            args: vec!["/C".to_string(), script.to_string()],
-                        })
-                    });
-                });
+        let ready = Arc::new((Mutex::new(false), Condvar::new()));
+        let ready_tx = Arc::clone(&ready);
+        let handle = thread::spawn(move || {
+            run_pipe_server_with(
+                &pipe,
+                stop,
+                move || {
+                    if let Ok(mut guard) = ready_tx.0.lock() {
+                        *guard = true;
+                        ready_tx.1.notify_all();
+                    }
+                },
+                |bin, script, _| {
+                    if bin != r"C:\Windows\System32\cmd.exe" {
+                        return Err("rejected by test validator".to_string());
+                    }
+                    Ok(ValidatedStart {
+                        binary_path: std::path::PathBuf::from(bin),
+                        args: vec!["/C".to_string(), script.to_string()],
+                    })
+                },
+            )
+        });
+        if let Ok(mut guard) = ready.0.lock() {
+            while !*guard {
+                let Ok((next, res)) = ready.1.wait_timeout(guard, Duration::from_secs(2)) else {
+                    break;
+                };
+                guard = next;
+                if res.timed_out() {
+                    break;
+                }
             }
-            for s in sessions {
-                s.request_stop();
-            }
-            supervisor.stop_active();
-            Ok(())
-        })
+        }
+        handle
     }
 
     fn query_status(pipe_name: &str) -> Result<Response, Box<dyn std::error::Error>> {
@@ -797,6 +916,73 @@ mod tests {
             "shutdown took {:?}",
             t0.elapsed()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_starts_serialize_and_leave_single_active_core()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pipe_name = format!(r"\\.\pipe\livery-service-race-{}", std::process::id());
+        let stop = EventSignal::new()?;
+        let server_thread = spawn_test_server(&pipe_name, &stop);
+
+        let c1 = TestClient::connect(&pipe_name)?;
+        let c2 = TestClient::connect(&pipe_name)?;
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for mut c in [c1, c2] {
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || -> Result<(TestClient, u32), String> {
+                b.wait();
+                let pid = c
+                    .start_cmd("ping -n 20 127.0.0.1 >nul")
+                    .map_err(|e| e.to_string())?;
+                Ok((c, pid))
+            }));
+        }
+
+        let mut results = Vec::new();
+        for h in handles {
+            results.push(h.join().map_err(|_| "client thread panicked")??);
+        }
+        let status = query_status(&pipe_name)?;
+        let active_pid = match status {
+            Response::Ok {
+                running: true, pid, ..
+            } => pid,
+            other => return Err(format!("expected single running core, got {other:?}").into()),
+        };
+        assert!(
+            results.iter().any(|(_, pid)| *pid == active_pid),
+            "active PID {active_pid} not among started sessions"
+        );
+
+        // The displaced session must receive Exited { stopped: true }.
+        let mut displaced_exited = false;
+        for (mut client, pid) in results {
+            if pid != active_pid {
+                let ev = client.next()?;
+                assert!(
+                    matches!(ev, Response::Exited { stopped: true, .. }),
+                    "expected displaced session to exit cleanly, got {ev:?}"
+                );
+                displaced_exited = true;
+            }
+        }
+        assert!(displaced_exited, "expected one displaced session");
+
+        // Explicit Stop must complete teardown and leave status running=false immediately.
+        let mut stopper = TestClient::connect(&pipe_name)?;
+        stopper.send(&Request::Stop)?;
+        assert!(matches!(
+            stopper.next()?,
+            Response::Ok { running: false, .. }
+        ));
+
+        stop.signal();
+        server_thread
+            .join()
+            .map_err(|_| "server thread panicked")??;
         Ok(())
     }
 }
