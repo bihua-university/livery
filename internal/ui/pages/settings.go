@@ -173,12 +173,7 @@ func settingsCoreSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				if !corePathDirty(a) {
 					return
 				}
-				cleaned := strings.TrimSpace(a.MihomoPathDraft)
-				a.MihomoPathDraft = cleaned
-				a.SettingsData.MihomoPath = cleaned
-				a.ApplySettings(false)
-				a.CoreInfo = a.CM.RefreshBinaryInfo(cleaned)
-				a.Notify(a.Tr("核心路径已保存", "Core path saved"))
+				a.SaveCorePath(a.MihomoPathDraft, a.Tr("核心路径已保存", "Core path saved"))
 			}
 			components.SettingBlock(p, ts,
 				a.Tr("Mihomo 核心路径", "Mihomo Binary Path"),
@@ -247,11 +242,14 @@ func settingsCoreSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 			components.SettingBlock(p, ts, "", "", nil, nil, func() {
 				commit := func() { commitCoreSettings(a) }
+				inboundBusy := live(a, func() bool { return a.ApplyingInbound })
 				ui.Box().Style(grid(3, 12)).Children(func() {
 					components.LabeledInput(a, p, ts, "set-mixed-port", a.Tr("Mixed 入站端口 (HTTP/SOCKS5)", "Mixed Inbound Port"), "7890", &a.MixedPortDraft, commit).
-						Disabled(live(a, func() bool { return a.ApplyingInbound }))
-					components.LabeledInput(a, p, ts, "set-api-port", a.Tr("Clash API 端口", "Clash API Port"), "9090", &a.APIPortDraft, commit)
-					components.LabeledInput(a, p, ts, "set-api-secret", "Clash API Secret", a.Tr("可选，留空不鉴权", "Optional"), &a.APISecretDraft, commit)
+						Disabled(inboundBusy)
+					components.LabeledInput(a, p, ts, "set-api-port", a.Tr("Clash API 端口", "Clash API Port"), "9090", &a.APIPortDraft, commit).
+						Disabled(inboundBusy)
+					components.LabeledInput(a, p, ts, "set-api-secret", "Clash API Secret", a.Tr("可选，留空不鉴权", "Optional"), &a.APISecretDraft, commit).
+						Disabled(inboundBusy)
 				})
 			})
 
@@ -1099,7 +1097,7 @@ func settingsDataSection(a *app.App, p theme.Palette, ts theme.TypeScale) {
 }
 
 func commitCoreSettings(a *app.App) {
-	if !corePortsDirty(a) {
+	if a.ApplyingInbound || !corePortsDirty(a) {
 		return
 	}
 	mixedPort, err := strconv.Atoi(strings.TrimSpace(a.MixedPortDraft))
@@ -1118,23 +1116,27 @@ func commitCoreSettings(a *app.App) {
 	mixedChanged := mixedPort != prev.MixedPort
 	apiChanged := apiPort != prev.ClashAPIPort || secret != strings.TrimSpace(prev.ClashAPISecret)
 
-	a.MixedPortDraft = strconv.Itoa(mixedPort)
-	a.APIPortDraft = strconv.Itoa(apiPort)
-	a.APISecretDraft = secret
-
 	if mixedChanged && !apiChanged {
+		a.MixedPortDraft = strconv.Itoa(mixedPort)
 		a.SettingsData.MixedPort = mixedPort
 		a.ApplyInbound("mixed-port")
 		return
 	}
 
-	a.SettingsData.MixedPort = mixedPort
-	a.SettingsData.ClashAPIPort = apiPort
-	a.SettingsData.ClashAPISecret = secret
-	if err := a.PM.SaveSettings(a.SettingsData); err != nil {
+	if err := a.PM.UpdateSettings(func(s *model.AppSettings) {
+		s.MixedPort = mixedPort
+		s.ClashAPIPort = apiPort
+		s.ClashAPISecret = secret
+	}); err != nil {
 		a.Notify(err.Error())
 		return
 	}
+	a.MixedPortDraft = strconv.Itoa(mixedPort)
+	a.APIPortDraft = strconv.Itoa(apiPort)
+	a.APISecretDraft = secret
+	a.SettingsData.MixedPort = mixedPort
+	a.SettingsData.ClashAPIPort = apiPort
+	a.SettingsData.ClashAPISecret = secret
 	a.Notify(a.Tr("端口与核心设置已保存", "Core port & API settings saved"))
 	if a.SettingsData.SystemProxyEnabled && mixedChanged {
 		go a.SetSystemProxy(true)
@@ -1157,14 +1159,17 @@ func commitTUNSettings(a *app.App) {
 	if iface == "" {
 		iface = model.DefaultTUNInterfaceName
 	}
+	if err := a.PM.UpdateSettings(func(s *model.AppSettings) {
+		s.TUNInterfaceName = iface
+		s.TUNMTU = mtu
+	}); err != nil {
+		a.Notify(err.Error())
+		return
+	}
 	a.TUNInterfaceDraft = iface
 	a.TUNMTUDraft = strconv.Itoa(mtu)
 	a.SettingsData.TUNInterfaceName = iface
 	a.SettingsData.TUNMTU = mtu
-	if err := a.PM.SaveSettings(a.SettingsData); err != nil {
-		a.Notify(err.Error())
-		return
-	}
 	a.Notify(a.Tr("TUN 设置已保存", "TUN settings saved"))
 	if a.SettingsData.TUNEnabled && a.CoreInfo.Status == model.CoreRunning {
 		go a.RestartCore()
@@ -1196,11 +1201,7 @@ func pickCorePath(a *app.App, dir bool) {
 		return
 	}
 	a.UpdateUI(func() {
-		a.MihomoPathDraft = paths[0]
-		a.SettingsData.MihomoPath = paths[0]
-		_ = a.PM.SaveSettings(a.SettingsData)
-		a.CoreInfo = a.CM.RefreshBinaryInfo(paths[0])
-		a.Notify(notifyMsg)
+		a.SaveCorePath(paths[0], notifyMsg)
 	})
 }
 

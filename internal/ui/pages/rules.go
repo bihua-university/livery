@@ -163,10 +163,16 @@ func customRulesCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				ui.For(live(a, func() []ruleRowCustom {
 					out := make([]ruleRowCustom, len(a.SettingsData.CustomRules))
 					for i, r := range a.SettingsData.CustomRules {
-						out[i] = ruleRowCustom{i, r}
+						out[i] = ruleRowCustom{
+							id:        r.ID,
+							matchType: r.MatchType,
+							pattern:   r.Pattern,
+							outbound:  r.Outbound,
+							prepend:   r.Prepend,
+						}
 					}
 					return out
-				}), func(r ruleRowCustom) string { return r.rule.ID }, func(r ruleRowCustom) {
+				}), func(r ruleRowCustom) string { return r.id }, func(r ruleRowCustom) {
 					customRuleRow(a, p, ts, rowStyle, deleteStyle, mono, r)
 				})
 			})
@@ -174,37 +180,47 @@ func customRulesCard(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	).Style(s.Width(s.Fill))
 }
 
-// ruleRowCustom is a custom rule with its place among them.
+// ruleRowCustom holds the immutable identity and display fields of a custom rule row.
+// Enabled is mirrored reactively inside customRuleRow so toggling preserves switch animation and focus.
 type ruleRowCustom struct {
-	index int
-	rule  model.CustomRule
+	id        string
+	matchType string
+	pattern   string
+	outbound  string
+	prepend   bool
 }
 
-func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, rowStyle, deleteStyle, mono s.Attr, cr ruleRowCustom) {
-	r, idx := cr.rule, cr.index
-	ui.Row().Key("crule-" + r.ID).Style(rowStyle).Children(func() {
-		enabled := ui.NewSignal(r.Enabled)
-		components.Toggle(p, enabled).Key("crule-sw-" + r.ID).Label(r.Pattern).OnChange(a.Act(func() {
-			if idx >= len(a.SettingsData.CustomRules) || a.SettingsData.CustomRules[idx].ID != r.ID {
-				return
+func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, rowStyle, deleteStyle, mono s.Attr, r ruleRowCustom) {
+	id := r.id
+	saving := live(a, func() bool { return a.SavingPreference })
+	ui.Row().Key("crule-" + id).Style(rowStyle).Children(func() {
+		enabled := components.Mirror(a, func() bool {
+			for _, cur := range a.SettingsData.CustomRules {
+				if cur.ID == id {
+					return cur.Enabled
+				}
 			}
-			a.SettingsData.CustomRules[idx].Enabled = enabled.Peek()
-			_ = a.PM.SaveSettings(a.SettingsData)
-			a.ReloadRulesFromActiveProfile()
-			a.ApplyProfileChanges()
-		}))
+			return false
+		})
+		components.Toggle(p, enabled).Key("crule-sw-" + id).Label(r.pattern).
+			Disabled(saving).
+			OnChange(a.Act(func() {
+				a.ToggleCustomRule(id, enabled.Peek())
+			}))
 		prio := a.Tr("前置", "Prepend")
-		if !r.Prepend {
+		if !r.prepend {
 			prio = a.Tr("追加", "Append")
 		}
 		components.TagChip(p, ts, prio)
-		components.TagChip(p, ts, r.MatchType)
-		ui.Text(r.Pattern).Style(mono, s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0))
-		ui.Text(r.Outbound).Style(mono, s.FontWeight(s.Medium), s.TextColor(ruleOutboundColor(p, r.Outbound)))
+		components.TagChip(p, ts, r.matchType)
+		ui.Text(r.pattern).Style(mono, s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0))
+		ui.Text(r.outbound).Style(mono, s.FontWeight(s.Medium), s.TextColor(ruleOutboundColor(p, r.outbound)))
 		delLabel := a.Tr("删除", "Delete")
-		ui.ButtonBase().Style(deleteStyle).Label(delLabel).Tooltip(delLabel).OnClick(a.Act(func() {
-			a.DeleteCustomRuleAt(idx)
-		})).Children(func() {
+		ui.ButtonBase().Style(deleteStyle).Label(delLabel).Tooltip(delLabel).
+			Disabled(saving).
+			OnClick(a.Act(func() {
+				a.DeleteCustomRule(id)
+			})).Children(func() {
 			ui.Icon(icons.Trash).Style(s.FontSize(14))
 		})
 	})

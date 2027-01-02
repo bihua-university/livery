@@ -11,7 +11,7 @@ import (
 
 func TestDefaultProfileOverride(t *testing.T) {
 	got := DefaultProfileOverride()
-	if !got.OverrideInbounds || !got.InjectClashAPI || !got.OverrideLog || got.DNSMode != "" || got.PatchJSON != "" {
+	if !got.OverrideInbounds || !got.OverrideLog || got.DNSMode != "" || got.PatchJSON != "" {
 		t.Fatalf("unexpected DefaultProfileOverride: %+v", got)
 	}
 }

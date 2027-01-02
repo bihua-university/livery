@@ -2,7 +2,6 @@ package pages
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -144,16 +143,7 @@ func proxiesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				s.Radius(theme.RadiusLG),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(canvasRowHover)),
-			).Label(a.Tr("刷新列表", "Refresh")).Tooltip(a.Tr("刷新列表", "Refresh")).OnClick(func() {
-				go func() {
-					if groups, nodes, _, err := a.APIClient().GetProxies(context.Background()); err == nil {
-						a.UpdateUI(func() {
-							a.SetGroups(groups)
-							a.Nodes = nodes
-						})
-					}
-				}()
-			}).Children(func() {
+			).Label(a.Tr("刷新列表", "Refresh")).Tooltip(a.Tr("刷新列表", "Refresh")).OnClick(a.Act(a.RefreshProxiesAsync)).Children(func() {
 				ui.Icon(icons.Refresh).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
 			})
 		})

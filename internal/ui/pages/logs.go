@@ -15,12 +15,11 @@ import (
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
-// logsShown is what the logs view shows: a placeholder, or the list following its end or not.
+// logsShown is what the logs view shows: a placeholder or the mounted log list.
 type logsShown uint8
 
 const (
 	logsShowList logsShown = iota
-	logsShowFollowing
 	logsLoading
 	logsEmpty
 )
@@ -142,8 +141,6 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					return logsLoading
 				case len(a.Logs) == 0:
 					return logsEmpty
-				case a.LogAutoScroll:
-					return logsShowFollowing
 				}
 				return logsShowList
 			}), func(shown logsShown) {
@@ -155,7 +152,7 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				case logsEmpty:
 					components.EmptyState(p, ts, icons.Logs, a.Tr("暂无日志输出", "No log entries"), "", nil)
 				default:
-					logsList(a, p, ts, shown == logsShowFollowing)
+					logsList(a, p, ts)
 				}
 			})
 		})
@@ -182,7 +179,13 @@ func logRowTint(lvl string) uint8 {
 	}
 }
 
-func logsList(a *app.App, p theme.Palette, ts theme.TypeScale, follow bool) {
+type logsAutoScrollState struct {
+	auto     bool
+	count    int
+	lastUnix int64
+}
+
+func logsList(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	rows := live(a, func() []logRow {
 		n := len(a.Logs)
 		out := make([]logRow, n)
@@ -240,11 +243,22 @@ func logsList(a *app.App, p theme.Palette, ts theme.TypeScale, follow bool) {
 			ui.Text(entry.Message).
 				Style(mono, s.TextColor(p.Foreground), s.Grow(1), s.MinWidth(0)).Selectable()
 		})
-	}).Style(s.Grow(1))
-	if follow {
-		list.FollowEnd()
+	})
+	list.Style(s.Grow(1)).Key("logs-list")
+	if a.LogAutoScroll {
+		list.ScrollToEnd()
 	}
-	list.Key("logs-list")
+	ui.Watch(live(a, func() logsAutoScrollState {
+		var last int64
+		if n := len(a.Logs); n > 0 {
+			last = a.Logs[n-1].Time.UnixNano()
+		}
+		return logsAutoScrollState{auto: a.LogAutoScroll, count: len(a.Logs), lastUnix: last}
+	}), func(st, _ logsAutoScrollState) {
+		if st.auto {
+			list.ScrollToEnd()
+		}
+	})
 }
 
 func copyVisibleLogs(a *app.App) {

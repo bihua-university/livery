@@ -2540,6 +2540,12 @@ func (a *App) startInstallCore(forceRestart bool) {
 			return
 		}
 		a.FreeOSMemoryAsync()
+		var refreshedInfo model.CoreInfo
+		var activePath string
+		if err == nil {
+			activePath = strings.TrimSpace(a.PM.Settings().MihomoPath)
+			refreshedInfo = a.CM.RefreshBinaryInfo(activePath)
+		}
 		a.UpdateUI(func() {
 			if !a.isCurrentInstallGen(gen) {
 				return
@@ -2550,10 +2556,9 @@ func (a *App) startInstallCore(forceRestart bool) {
 				a.Notify(a.InstallStatus)
 				return
 			}
-			activePath := strings.TrimSpace(a.SettingsData.MihomoPath)
 			a.SettingsData.MihomoPath = activePath
-			_ = a.PM.SaveSettings(a.SettingsData)
-			a.CoreInfo = a.CM.RefreshBinaryInfo(activePath)
+			_ = a.PM.UpdateSettings(func(s *model.AppSettings) { s.MihomoPath = activePath })
+			a.CoreInfo = refreshedInfo
 			a.InstallStatus = a.Tr("核心安装成功: ", "Installed: ") + binPath
 			switch {
 			case a.CoreInfo.Status != model.CoreRunning:
@@ -2688,15 +2693,89 @@ func OpenFolderInOS(dir string) {
 	}
 }
 
+// SaveCorePath persists the configured Mihomo binary path and refreshes binary version info off the UI thread.
+func (a *App) SaveCorePath(path, notifyMsg string) {
+	cleaned := strings.TrimSpace(path)
+	if err := a.PM.UpdateSettings(func(s *model.AppSettings) { s.MihomoPath = cleaned }); err != nil {
+		a.Notify(err.Error())
+		return
+	}
+	a.MihomoPathDraft = cleaned
+	a.SettingsData.MihomoPath = cleaned
+	if notifyMsg != "" {
+		a.Notify(notifyMsg)
+	}
+	go func() {
+		info := a.CM.RefreshBinaryInfo(cleaned)
+		if a.shuttingDown.Load() {
+			return
+		}
+		a.UpdateUI(func() {
+			if strings.TrimSpace(a.SettingsData.MihomoPath) == cleaned {
+				a.CoreInfo = info
+			}
+		})
+	}()
+}
+
+// RefreshProxiesAsync fetches /proxies off the UI thread and updates state only while visible and running.
+func (a *App) RefreshProxiesAsync() {
+	if a.CoreInfo.Status != model.CoreRunning || a.WindowHidden.Load() || a.shuttingDown.Load() {
+		return
+	}
+	client := a.APIClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		groups, nodes, probe, err := client.GetProxies(ctx)
+		if err != nil || a.WindowHidden.Load() || a.shuttingDown.Load() {
+			return
+		}
+		a.UpdateUI(func() {
+			if a.WindowHidden.Load() || a.CoreInfo.Status != model.CoreRunning {
+				return
+			}
+			a.SetGroups(groups)
+			a.Nodes = nodes
+			a.exitProbeReady = probe
+			a.ensureExitRoutes(false)
+		})
+	}()
+}
+
+// ToggleCustomRule updates a custom rule's enabled flag asynchronously via SavePreference.
+func (a *App) ToggleCustomRule(id string, enabled bool) {
+	a.SavePreference(func(s *model.AppSettings) {
+		for i := range s.CustomRules {
+			if s.CustomRules[i].ID == id {
+				s.CustomRules[i].Enabled = enabled
+				break
+			}
+		}
+	}, func() {
+		a.ReloadRulesFromActiveProfile()
+		a.ApplyProfileChanges()
+	})
+}
+
+// DeleteCustomRule removes a custom rule by ID asynchronously via SavePreference.
+func (a *App) DeleteCustomRule(id string) {
+	a.SavePreference(func(s *model.AppSettings) {
+		s.CustomRules = slices.DeleteFunc(s.CustomRules, func(r model.CustomRule) bool {
+			return r.ID == id
+		})
+	}, func() {
+		a.ReloadRulesFromActiveProfile()
+		a.ApplyProfileChanges()
+	})
+}
+
 // DeleteCustomRuleAt removes a custom rule at index idx and reloads rules/core.
 func (a *App) DeleteCustomRuleAt(idx int) {
 	if idx < 0 || idx >= len(a.SettingsData.CustomRules) {
 		return
 	}
-	a.SettingsData.CustomRules = slices.Delete(a.SettingsData.CustomRules, idx, idx+1)
-	_ = a.PM.SaveSettings(a.SettingsData)
-	a.ReloadRulesFromActiveProfile()
-	a.ApplyProfileChanges()
+	a.DeleteCustomRule(a.SettingsData.CustomRules[idx].ID)
 }
 
 // AppUpdateState summarizes OTA update availability and preferences for UI/tray rendering.

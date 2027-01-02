@@ -400,10 +400,9 @@ func globalScriptRow(a *app.App, p theme.Palette, ts theme.TypeScale, st profile
 					ui.Text(a.Tr("编辑脚本", "Edit Script")).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.Foreground), s.SingleLine(true))
 				})
 
-			enabled, commit := components.Field(a, &a.SettingsData.GlobalScriptEnabled)
+			enabled := components.Mirror(a, func() bool { return a.SettingsData.GlobalScriptEnabled })
 			components.Toggle(p, enabled).Key("global-script-toggle").
-				OnChange(commit).
-				OnChange(a.Act(func() { a.SetGlobalScriptEnabled(a.SettingsData.GlobalScriptEnabled) })).
+				OnChange(a.Act(func() { a.SetGlobalScriptEnabled(enabled.Peek()) })).
 				Label(a.Tr("启用全局扩展脚本", "Enable Global Script")).
 				Disabled(live(a, func() bool { return a.SavingScript || a.IsCoreBusy() }))
 		})

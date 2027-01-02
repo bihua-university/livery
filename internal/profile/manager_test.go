@@ -192,7 +192,6 @@ rules:
 	prof := model.Profile{
 		Override: model.ProfileOverride{
 			OverrideInbounds: true,
-			InjectClashAPI:   true,
 			OverrideLog:      true,
 		},
 	}

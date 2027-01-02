@@ -32,7 +32,7 @@ func Modals(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		a.Tr("删除配置", "Delete Profile"),
 		a.Tr("确定要删除此配置文件吗？此操作无法撤销。", "Are you sure you want to delete this profile? This cannot be undone."),
 		ui.AlertButton{Label: a.Tr("取消", "Cancel")},
-		ui.AlertButton{Label: a.Tr("删除", "Delete"), OnClick: a.Act(func() {
+		ui.AlertButton{Label: a.Tr("删除", "Delete"), Destructive: true, OnClick: a.Act(func() {
 			if err := a.PM.Delete(a.DeleteTargetID); err != nil {
 				a.Notify(err.Error())
 				return
@@ -202,7 +202,6 @@ func metaModal(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			ui.Divider()
 			ui.Text(a.Tr("运行时覆写 (Mixin)", "Runtime Overrides (Mixin)")).Style(s.FontSize(ts.SM), s.FontWeight(s.Semibold), s.TextColor(p.Foreground))
 			components.Checkbox(a, "meta-ov-in", &a.MetaDraft.Override.OverrideInbounds, a.Tr("接管 Mixed 入站端口与局域网设置", "Override mixed inbound & LAN settings"), nil)
-			components.Checkbox(a, "meta-ov-api", &a.MetaDraft.Override.InjectClashAPI, a.Tr("注入 Clash API 控制器 (用于测速与监控)", "Inject Clash API controller (telemetry & delay test)"), nil)
 			components.Checkbox(a, "meta-ov-log", &a.MetaDraft.Override.OverrideLog, a.Tr("应用全局日志级别设置", "Apply global log level"), nil)
 
 			ui.Text(a.Tr("自定义 JSON/YAML Merge Patch (可选)", "Custom JSON/YAML Merge Patch (optional)")).Style(fieldLabel(p, ts))

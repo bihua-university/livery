@@ -388,3 +388,27 @@ rules:
 
 	assertCleanReactiveState(t, tester)
 }
+
+func TestSettingsCorePortsIgnoreSubmitWhileApplyingInbound(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+	a.SetMainRunner(func(fn func()) { fn() })
+
+	origPort := a.PM.Settings().ClashAPIPort
+	a.APIPortDraft = "19091"
+	a.ApplyingInbound = true
+
+	tester := pageTester(a, Settings, 960, 900)
+	commitCoreSettings(a)
+	if got := a.PM.Settings().ClashAPIPort; got != origPort {
+		t.Fatalf("commitCoreSettings must be a no-op while ApplyingInbound is true: got %d, want %d", got, origPort)
+	}
+
+	assertCleanReactiveState(t, tester)
+}

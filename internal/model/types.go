@@ -169,7 +169,6 @@ type CustomRule struct {
 type ProfileOverride struct {
 	DNSMode          string `json:"dns_mode,omitempty"` // Empty inherits the profile's Mihomo DNS configuration.
 	OverrideInbounds bool   `json:"override_inbounds"`
-	InjectClashAPI   bool   `json:"inject_clash_api"`
 	OverrideLog      bool   `json:"override_log"`
 	PatchJSON        string `json:"patch_json,omitempty"`
 }
@@ -178,7 +177,6 @@ type ProfileOverride struct {
 func DefaultProfileOverride() ProfileOverride {
 	return ProfileOverride{
 		OverrideInbounds: true,
-		InjectClashAPI:   true,
 		OverrideLog:      true,
 	}
 }
