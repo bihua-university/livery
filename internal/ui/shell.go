@@ -23,9 +23,19 @@ type viewState struct {
 	editorOpen bool
 }
 
-// View renders the main window shell (sidebar, inset rounded workspace, header with window controls, modals, toasts).
-// It runs once for the window: what it shows follows the App's state through a.Track.
+// View renders the main window shell with fresh page-local UI state.
 func View(a *app.App) {
+	ViewWith(a, pages.NewShellState(a))
+}
+
+// ViewWith renders the main window shell (sidebar, inset rounded workspace, header with window controls, modals, toasts)
+// using caller-retained page UI state so page filters, scroll offsets, and unsaved drafts survive
+// tab switches, language changes, and close-to-tray window recreation.
+// It runs once per window: what it shows follows the App's state through a.Track.
+func ViewWith(a *app.App, uiState *pages.ShellState) {
+	if uiState == nil {
+		uiState = pages.NewShellState(a)
+	}
 	c := ui.Current()
 	a.AttachUI(c)
 	p := theme.Colors()
@@ -64,11 +74,14 @@ func View(a *app.App) {
 	})
 
 	// The interface is made in the language chosen, and made anew as it changes.
+	// Page-local UI state (filters, scroll offsets, drafts) survives tab switches, language changes,
+	// and close-to-tray window recreation.
+	uiState.Settings.Watch(a)
 	ui.DynamicOn(func() model.LanguageMode {
 		a.Track()
 		return a.SettingsData.Language
 	}, func(model.LanguageMode) {
-		shell(a, p, ts)
+		shell(a, uiState, p, ts)
 	})
 }
 
@@ -114,7 +127,7 @@ func syncViewState(a *app.App, v viewState) {
 	}
 }
 
-func shell(a *app.App, p theme.Palette, ts theme.TypeScale) {
+func shell(a *app.App, uiState *pages.ShellState, p theme.Palette, ts theme.TypeScale) {
 	bar := ui.Current().TitleBar()
 	maximizedFrame := s.Of(s.Margin(0), s.Radius(0))
 	windowedFrame := s.Of(s.Margin(4, 4, 4, 0), s.Radius(theme.RadiusXL), s.BorderWidth(1), s.BorderColor(p.Border))
@@ -146,19 +159,19 @@ func shell(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					case app.PageOverview:
 						pages.Overview(a, p, ts)
 					case app.PageProxies:
-						pages.Proxies(a, p, ts)
+						pages.ProxiesWith(a, uiState.Proxies, p, ts)
 					case app.PageMap:
 						pages.ExitMap(a, p, ts)
 					case app.PageProfiles:
-						pages.Profiles(a, p, ts)
+						pages.ProfilesWith(a, uiState.Profiles, p, ts)
 					case app.PageConnections:
-						pages.Connections(a, p, ts)
+						pages.ConnectionsWith(a, uiState.Connections, p, ts)
 					case app.PageRules:
-						pages.Rules(a, p, ts)
+						pages.RulesWith(a, uiState.Rules, p, ts)
 					case app.PageLogs:
-						pages.Logs(a, p, ts)
+						pages.LogsWith(a, uiState.Logs, p, ts)
 					case app.PageSettings:
-						pages.Settings(a, p, ts)
+						pages.SettingsWith(a, uiState.Settings, p, ts)
 					}
 				})
 			})
@@ -250,22 +263,6 @@ func buildHeader(a *app.App, p theme.Palette, ts theme.TypeScale, bar ui.Reader[
 		ui.Text(components.Live(a, func() string { return pageTitle(a) })).
 			Style(s.FontSize(ts.Base), s.FontWeight(s.Semibold), s.TextColor(p.Foreground), s.SingleLine(true))
 		ui.Spacer()
-
-		rate := s.Of(s.FontSize(ts.SM), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.TextColor(p.Foreground), s.SingleLine(true))
-		ui.Row().Style(
-			s.Background(p.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(p.Border),
-			s.Radius(theme.RadiusLG),
-			s.Padding(4, 10),
-			s.Gap(10),
-		).Children(func() {
-			ui.Icon(icons.ArrowDown).Style(s.FontSize(12), s.TextColor(p.ChartDown))
-			ui.Text(components.Live(a, func() string { return components.FormatRate(a.CurrentDown) })).Style(rate)
-			ui.Box().Style(s.Width(1), s.Height(12), s.Background(p.Border))
-			ui.Icon(icons.ArrowUp).Style(s.FontSize(12), s.TextColor(p.ChartUp))
-			ui.Text(components.Live(a, func() string { return components.FormatRate(a.CurrentUp) })).Style(rate)
-		})
 
 		ui.Show(components.Live(a, func() bool { return a.SettingsData.SystemProxyEnabled }), func() {
 			components.StatusChip(ts, a.Tr("系统代理", "SysProxy"), p.SuccessSurface, p.SuccessSurfaceForeground, p.Success)

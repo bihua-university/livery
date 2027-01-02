@@ -23,8 +23,38 @@ const (
 	rulesEmpty
 )
 
-// Rules renders custom override rules and active Mihomo routing rules.
+// RulesState holds Rules-page-local UI state (search filter and Add Rule modal drafts).
+type RulesState struct {
+	Search       *ui.Signal[string]
+	ShowAddModal *ui.Signal[bool]
+	DraftType    *ui.Signal[string]
+	DraftPat     *ui.Signal[string]
+	DraftOut     *ui.Signal[string]
+	DraftPrep    *ui.Signal[bool]
+}
+
+// NewRulesState constructs default UI state for the Rules page.
+func NewRulesState() *RulesState {
+	return &RulesState{
+		Search:       ui.NewSignal(""),
+		ShowAddModal: ui.NewSignal(false),
+		DraftType:    ui.NewSignal("domain_suffix"),
+		DraftPat:     ui.NewSignal(""),
+		DraftOut:     ui.NewSignal("direct"),
+		DraftPrep:    ui.NewSignal(true),
+	}
+}
+
+// Rules renders custom override rules and active Mihomo routing rules with fresh standalone page state.
 func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	RulesWith(a, nil, p, ts)
+}
+
+// RulesWith renders custom override rules and active Mihomo routing rules.
+func RulesWith(a *app.App, rst *RulesState, p theme.Palette, ts theme.TypeScale) {
+	if rst == nil {
+		rst = NewRulesState()
+	}
 	// The page loads the rules it shows while it shows them, and again as they go stale.
 	ui.WatchFunc(a.Rev, func(_, _ uint64) {
 		if a.SyncRulesForView() {
@@ -34,28 +64,27 @@ func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 	ui.Column().Style(pageStyle).Children(func() {
 		ui.Row().Style(toolbarStyle).Children(func() {
-			search, commit := components.Field(a, &a.RuleSearch)
-			ui.SearchField(search).OnChange(commit).
+			ui.SearchField(rst.Search).
 				Placeholder(a.Tr("搜索规则类型、内容或出站...", "Search rule type, pattern, or outbound...")).
 				Key("rule-search").Style(s.Width(280))
 			ui.Spacer()
 			components.IconActionButton(p, icons.Refresh, a.Tr("刷新规则", "Refresh Rules")).
 				Disabled(live(a, func() bool { return a.RulesLoading })).
 				OnClick(a.Act(a.RefreshRulesNow))
-			components.PrimaryActionButton(p, ts, icons.Plus, a.Tr("添加自定义规则", "Add Custom Rule")).OnClick(a.Act(func() {
-				a.DraftRuleType = "domain_suffix"
-				a.DraftRulePat = ""
-				a.DraftRuleOut = "direct"
-				a.DraftRulePrep = true
-				a.ShowRuleModal = true
-			}))
+			components.PrimaryActionButton(p, ts, icons.Plus, a.Tr("添加自定义规则", "Add Custom Rule")).OnClick(func() {
+				rst.DraftType.Set("domain_suffix")
+				rst.DraftPat.Set("")
+				rst.DraftOut.Set("direct")
+				rst.DraftPrep.Set(true)
+				rst.ShowAddModal.Set(true)
+			})
 		})
 
 		ui.Show(live(a, func() bool { return len(a.SettingsData.CustomRules) > 0 }), func() {
 			customRulesCard(a, p, ts)
 		})
 
-		filtered := ui.NewMemoFunc(live(a, func() []model.RuleEntry { return filteredRules(a) }), nil)
+		filtered := ui.NewMemoFunc(live(a, func() []model.RuleEntry { return filteredRules(a, rst.Search.Get()) }), nil)
 		components.ListCard(p, ts,
 			a.Tr("生效路由规则", "Active Routing Rules"),
 			func() {
@@ -72,7 +101,7 @@ func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					switch {
 					case a.RulesLoading && !a.IsRulesLoaded():
 						return rulesLoading
-					case len(filteredRules(a)) == 0:
+					case len(filtered.Get()) == 0:
 						return rulesEmpty
 					}
 					return rulesShowList
@@ -91,6 +120,8 @@ func Rules(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			},
 		).Style(s.Grow(1), s.MinHeight(0))
 	})
+
+	addRuleModal(a, rst, p, ts)
 }
 
 // ruleRow is a routing rule as the list shows it, keyed by what it matches and how many equal
@@ -226,8 +257,52 @@ func customRuleRow(a *app.App, p theme.Palette, ts theme.TypeScale, rowStyle, de
 	})
 }
 
-func filteredRules(a *app.App) []model.RuleEntry {
-	q := strings.ToLower(strings.TrimSpace(a.RuleSearch))
+func addRuleModal(a *app.App, rst *RulesState, p theme.Palette, ts theme.TypeScale) {
+	components.SignalModalShell(p, rst.ShowAddModal, 440, func() {
+		ui.Text(a.Tr("添加自定义规则", "Add Custom Rule")).Style(modalTitle(p, ts))
+		ui.Column().Style(s.Gap(10)).Children(func() {
+			ui.Text(a.Tr("匹配类型", "Match Type")).Style(fieldLabel(p, ts))
+			ui.Select(rst.DraftType, []string{
+				"domain_suffix", "domain", "domain_keyword", "ip_cidr", "process_name",
+			}).Key("rule-type-sel").Style(s.Width(s.Fill))
+
+			ui.Text(a.Tr("匹配内容 (支持逗号分隔多个)", "Pattern (comma-separated allowed)")).Style(fieldLabel(p, ts))
+			components.TextField(rst.DraftPat, "example.com, openai.com", nil).Key("rule-pat-in").AutoFocus().Style(s.Width(s.Fill))
+
+			ui.Text(a.Tr("目标出站 (proxy / direct / block / 组名)", "Target Outbound")).Style(fieldLabel(p, ts))
+			components.TextField(rst.DraftOut, "direct", nil).Key("rule-out-in").Style(s.Width(s.Fill))
+
+			ui.Checkbox(rst.DraftPrep, a.Tr("优先于订阅规则匹配 (前置)", "Higher priority than profile rules (Prepend)")).Key("rule-prep-cb")
+		})
+		components.ModalActions(func() {
+			components.ActionButton(p, ts, nil, a.Tr("取消", "Cancel")).OnClick(func() {
+				rst.ShowAddModal.Set(false)
+			})
+			components.PrimaryActionButton(p, ts, icons.Plus, a.Tr("添加并应用", "Add & Apply")).
+				Disabled(live(a, func() bool { return a.SavingPreference })).
+				OnClick(a.Act(func() {
+					pat := strings.TrimSpace(rst.DraftPat.Peek())
+					out := strings.TrimSpace(rst.DraftOut.Peek())
+					if pat == "" || out == "" {
+						a.Notify(a.Tr("请填写匹配内容与目标出站", "Pattern and outbound are required"))
+						return
+					}
+					a.AddCustomRule(model.CustomRule{
+						Enabled:   true,
+						MatchType: rst.DraftType.Peek(),
+						Pattern:   pat,
+						Outbound:  out,
+						Prepend:   rst.DraftPrep.Peek(),
+					}, func() {
+						rst.ShowAddModal.Set(false)
+					})
+				}))
+		})
+	})
+}
+
+func filteredRules(a *app.App, query string) []model.RuleEntry {
+	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return a.Rules
 	}

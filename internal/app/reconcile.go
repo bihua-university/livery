@@ -167,12 +167,10 @@ func (a *App) reconcileHostLocalStateOnStartup() {
 		}
 		if mihomoPathCleared {
 			a.SettingsData.MihomoPath = ""
-			a.MihomoPathDraft = ""
 			a.CoreInfo = refreshedCore
 		}
 		if geoDirCleared {
 			a.SettingsData.GeoDataDir = ""
-			a.GeoDataDirDraft = ""
 			a.GeoFiles = refreshedGeo
 		}
 		if profileFixed {

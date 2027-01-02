@@ -95,8 +95,6 @@ func TestReconcileHostLocalStateResetsFailedLoginAndMissingPaths(t *testing.T) {
 
 	uiMu.Lock()
 	a.SettingsData = s
-	a.MihomoPathDraft = missingCore
-	a.GeoDataDirDraft = missingGeo
 	a.PendingToasts = nil
 	uiMu.Unlock()
 
@@ -127,13 +125,8 @@ func TestReconcileHostLocalStateResetsFailedLoginAndMissingPaths(t *testing.T) {
 	}
 
 	uiMu.Lock()
-	coreDraft := a.MihomoPathDraft
-	geoDraft := a.GeoDataDirDraft
 	toasts := append([]string(nil), a.PendingToasts...)
 	uiMu.Unlock()
-	if coreDraft != "" || geoDraft != "" {
-		t.Fatalf("expected draft fields cleared alongside persisted paths, got core=%q geo=%q", coreDraft, geoDraft)
-	}
 	if len(toasts) != 1 {
 		t.Fatalf("expected one coalesced startup adjustment toast, got %d: %v", len(toasts), toasts)
 	}

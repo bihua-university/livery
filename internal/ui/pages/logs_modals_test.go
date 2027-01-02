@@ -11,6 +11,7 @@ import (
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
+	"github.com/bihua-university/livery/internal/theme"
 )
 
 func TestLogsAutoScrollTogglePreservesViewport(t *testing.T) {
@@ -25,7 +26,7 @@ func TestLogsAutoScrollTogglePreservesViewport(t *testing.T) {
 
 	a.Page = app.PageLogs
 	a.SyncActivePage()
-	a.LogAutoScroll = true
+	lst := NewLogsState()
 	base := time.Now().Add(-2 * time.Minute)
 	for i := range 80 {
 		a.LogStore.Append(model.LogEntry{
@@ -36,7 +37,9 @@ func TestLogsAutoScrollTogglePreservesViewport(t *testing.T) {
 		})
 	}
 
-	tester := pageTester(a, Logs, 960, 420)
+	tester := pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		LogsWith(a, lst, p, ts)
+	}, 960, 420)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		tester.Frame()
@@ -54,8 +57,8 @@ func TestLogsAutoScrollTogglePreservesViewport(t *testing.T) {
 		t.Fatalf("Click(自动滚动): %v", err)
 	}
 	tester.Frame()
-	if a.LogAutoScroll {
-		t.Fatal("expected LogAutoScroll to toggle off")
+	if lst.AutoScroll.Peek() {
+		t.Fatal("expected AutoScroll to toggle off")
 	}
 	if !tester.HasText("log-entry-079") || tester.HasText("log-entry-000") {
 		t.Fatalf("toggling auto-scroll off snapped viewport to top, texts: %v", tester.Texts())
@@ -78,15 +81,18 @@ func TestDeleteAlertDefaultsToCancelOnEnter(t *testing.T) {
 	a := app.New(pm, cm)
 	t.Cleanup(a.Shutdown)
 	a.Profiles = pm.Profiles()
-	a.DeleteTargetID = p2.ID
-	a.ShowDeleteAlert = true
+	pst := NewProfilesState()
+	pst.DeleteTargetID = p2.ID
+	pst.ShowDelete.Set(true)
 
-	tester := pageTester(a, Modals, 960, 640)
+	tester := pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		ProfilesWith(a, pst, p, ts)
+	}, 960, 640)
 	tester.Frame()
 	tester.KeyPress(0, ui.KeyEnter)
 	tester.Frame()
 
-	if a.ShowDeleteAlert {
+	if pst.ShowDelete.Peek() {
 		t.Fatal("expected Enter on AlertDialog to dismiss the dialog")
 	}
 	if len(pm.Profiles()) != 2 {

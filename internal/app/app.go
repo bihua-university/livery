@@ -49,196 +49,73 @@ const (
 	maxClosedConns    = 50
 )
 
-// App holds application state and orchestrates core, profile, proxy, and telemetry operations.
+// App coordinates core lifecycle, profile settings, live telemetry, and UI state updates.
+// Feature-specific domain state is grouped into embedded sub-structs alongside their owning files;
+// page-local UI state (filters, scroll offsets, dialog drafts) lives in internal/ui/pages.
 type App struct {
 	PM       *profile.Manager
 	CM       *core.Manager
 	LogStore *applog.Store
 
-	win           atomic.Pointer[mygo.Window]
-	onTrayRefresh func()
-
 	Page         string
 	PrevPage     string
+	activePage   atomic.Value // stores string
 	SettingsData model.AppSettings
-	CoreInfo     model.CoreInfo
 	Profiles     []model.Profile
 
-	// Live telemetry
-	TrafficHistory []model.TrafficSample
-	CurrentUp      int64
-	CurrentDown    int64
-	PeakUp         int64
-	PeakDown       int64
-	TotalUp        int64
-	TotalDown      int64
-	MemoryBytes    int64
-	AppMemoryBytes int64
-	CoreStartedAt  time.Time
-	LocalIP        string
-	ChartPtsDown   [][2]float32
-	ChartPtsUp     [][2]float32
-	ChartSlopes    []float32
-
+	uiBridgeState
+	coreRuntimeState
+	serviceState
+	telemetryState
 	exitMapState
+	qualityState
+	proxyState
+	connectionsState
+	rulesState
+	logsState
+	editorState
+	downloadState
+	settingsSyncState
+}
 
-	ShowQualityModal bool
-	QualityReport    diagnostics.Report
-	qualityChecker   *diagnostics.Checker
-	qualityCancel    context.CancelFunc
+// coreRuntimeState holds core process state, cached Clash API client, and background worker coordination.
+type coreRuntimeState struct {
+	CoreInfo         model.CoreInfo
+	CoreStarting     bool
+	CoreRestarting   bool
+	apiMu            sync.Mutex
+	apiClient        *clashapi.Client
+	apiClientHost    string
+	apiClientPort    int
+	apiClientSecret  string
+	bgMu             sync.Mutex
+	coreOpMu         sync.Mutex
+	coreOpBusy       atomic.Bool
+	sysproxyMu       sync.Mutex
+	shuttingDown     atomic.Bool
+	shutdownOnce     sync.Once
+	proxyGuardWakeCh chan struct{}
+	streamCancel     context.CancelFunc
+	syncWakeCh       chan struct{}
+	freeMemPending   atomic.Bool
+	trimMemPending   atomic.Bool
+	activeMixedPort  atomic.Int32
+}
 
-	Groups          []model.ProxyGroup
-	Nodes           map[string]model.ProxyNode
-	SelectedGroup   string
-	ExpandedGroups  map[string]bool
-	ProxySearch     string
-	ProxySort       int // 0=Default, 1=Latency, 2=Name
-	ProxiesScrolled *ui.ScrollState
-
-	// Connections state
-	Conns          []model.Connection
-	ClosedConns    []model.Connection
-	ConnFilterTab  int // 0=Active, 1=Closed
-	ConnSearch     string
-	ConnPaused     bool
-	ConnSort       ui.SortOrder
-	connRevision   uint64
-	connView       connectionView
-	SelectedConnID string
-	ShowConnModal  bool
-	seenConnByID   map[string]model.Connection
-	connActiveSet  map[string]struct{}
-	connUsage      map[string]connUsage // what each connection had carried by connUsageAt
-	connUsageAt    time.Time
-
-	// Rules state (lazily loaded asynchronously only while Page == PageRules; released on navigate away or hide)
-	Rules            []model.RuleEntry
-	RuleSearch       string
-	RulesLoading     bool
-	hasLoadedRules   bool
-	rulesCoreSynced  bool
-	rulesSyncRetryAt time.Time
-	rulesLoadGen     uint64
-	ShowRuleModal    bool
-	DraftRuleType    string
-	DraftRulePat     string
-	DraftRuleOut     string
-	DraftRulePrep    bool
-
-	// Logs state (disk-backed via LogStore; loaded asynchronously only while Page == PageLogs)
-	Logs             []model.LogEntry
-	LogLevelIdx      int // 0=All, 1=Info, 2=Warn, 3=Error, 4=Debug
-	LogSearch        string
-	LogPaused        bool
-	logPaused        atomic.Bool
-	LogAutoScroll    bool
-	LogsLoading      bool
-	loadedLogRev     uint64
-	loadedLogLevel   int
-	loadedLogSearch  string
-	pendingLogRev    uint64
-	pendingLogLevel  int
-	pendingLogSearch string
-	hasLoadedLogs    bool
-	logsLoadGen      uint64
-
-	// Profiles UI & Modals
-	pendingClashImports map[string]bool
-	SavingDNSMode       bool
-	SavingPreference    bool
-	ApplyingInbound     bool
-	FlushingDNS         bool
-	networkChanged      atomic.Bool
-	ShowImportModal     bool
-	ImportURL           string
-	ImportName          string
-	ImportUA            string
-	ImportUseProxy      bool
-	Importing           bool
-	ShowNewProfileModal bool
-	NewProfileName      string
-
-	EditingProfileID    string
-	EditorKind          EditorKind
-	ShowEditorModal     bool
-	EditorTitle         string
-	EditorReadOnly      bool
-	EditorScriptEnabled bool
-	EditorState         *editor.State
-	EditorError         string
-	SavingEditor        bool
-	SavingScript        bool
-
-	ShowMetaModal   bool
-	MetaDraft       model.Profile
-	ShowDeleteAlert bool
-	DeleteTargetID  string
-
-	// Core installer & service status
-	InstallingCore bool
-	InstallStatus  string
-	CoreStarting   bool
-	CoreRestarting bool
-	ServiceInfo    model.ServiceInfo
-	ServiceBusy    bool
-
-	// GeoIP / GeoSite database status
-	UpdatingGeo bool
-	GeoStatus   string
-	GeoFiles    []model.GeoFileStatus
-
-	downloadMu    sync.Mutex
-	installCancel context.CancelFunc
-	installGen    uint64
-	geoCancel     context.CancelFunc
-	geoGen        uint64
-
-	// App OTA update state (wired in main.go when updater plugin is active)
-	AppUpdate    AppUpdateState
-	updateHooks  AppUpdateHooks
-	loginHooksMu sync.Mutex
-	loginHooks   LoginHooks
-
-	// Settings draft buffers & effective follow-profile values
-	SettingsScroll         *ui.ScrollState
-	ProfilesScroll         *ui.ScrollState
-	MihomoPathDraft        string
-	MixedPortDraft         string
-	DelayTestURLDraft      string
-	DelayTimeoutDraft      string
-	ScriptTimeoutDraft     string
-	APIPortDraft           string
-	APISecretDraft         string
-	SystemProxyBypassDraft string
-	TUNInterfaceDraft      string
-	TUNMTUDraft            string
-	GeoDataDirDraft        string
-	UIFontDraft            float64
-	EffectiveFollow        profile.EffectiveFollowSettings
-	effectiveGen           uint64
-	PendingToasts          []string
-	Maximized          bool
-	WindowHidden       atomic.Bool
-
-	apiMu           sync.Mutex
-	apiClient       *clashapi.Client
-	apiClientHost   string
-	apiClientPort   int
-	apiClientSecret string
-
-	bgMu                     sync.Mutex
-	coreOpMu                 sync.Mutex
-	coreOpBusy               atomic.Bool
-	serviceOpBusy            atomic.Bool
-	tunPendingServiceRestore atomic.Bool
-	sysproxyMu               sync.Mutex
-	shuttingDown      atomic.Bool
-	shutdownOnce      sync.Once
-	proxyGuardWakeCh  chan struct{}
-	streamCancel      context.CancelFunc
-	syncWakeCh        chan struct{}
-	freeMemPending    atomic.Bool
-	trimMemPending    atomic.Bool
+// telemetryState holds live traffic, hidden-window/non-overview traffic buffering,
+// process memory figures, core uptime, and local IP information.
+type telemetryState struct {
+	TrafficHistory    []model.TrafficSample
+	CurrentUp         int64
+	CurrentDown       int64
+	PeakUp            int64
+	PeakDown          int64
+	TotalUp           int64
+	TotalDown         int64
+	MemoryBytes       int64
+	AppMemoryBytes    int64
+	CoreStartedAt     time.Time
+	LocalIP           string
 	hiddenTraffic     [maxTrafficSamples]model.TrafficSample
 	hiddenTrafficHead int
 	hiddenTrafficLen  int
@@ -249,18 +126,70 @@ type App struct {
 	hasHiddenTraffic  bool
 	streamedCoreMem   atomic.Int64
 	overviewVisible   atomic.Bool
-	activeMixedPort   atomic.Int32
-	activePage        atomic.Value // stores string
+}
 
-	// rev counts changes of the state views show; see uistate.go.
-	rev            *ui.Signal[uint64]
-	uiPost         atomic.Pointer[func(func())]
-	logWakePending atomic.Bool
+// proxyState holds the latest proxy groups/nodes snapshot and shared group navigation state.
+type proxyState struct {
+	Groups         []model.ProxyGroup
+	Nodes          map[string]model.ProxyNode
+	SelectedGroup  string
+	ExpandedGroups map[string]bool
+}
 
-	mainRunner       func(func())
-	mainQueueMu      sync.Mutex
-	mainQueue        []func()
-	mainQueueRunning bool
+// rulesState holds lazily loaded routing rules (populated only while Page == PageRules).
+type rulesState struct {
+	Rules            []model.RuleEntry
+	RulesLoading     bool
+	hasLoadedRules   bool
+	rulesCoreSynced  bool
+	rulesSyncRetryAt time.Time
+	rulesLoadGen     uint64
+}
+
+// logsState holds disk-backed log tail state (loaded asynchronously only while Page == PageLogs).
+type logsState struct {
+	Logs             []model.LogEntry
+	LogPaused        bool
+	logPaused        atomic.Bool
+	LogsLoading      bool
+	loadedLogRev     uint64
+	loadedLogLevel   int
+	loadedLogSearch  string
+	pendingLogRev    uint64
+	pendingLogLevel  int
+	pendingLogSearch string
+	hasLoadedLogs    bool
+	logsLoadGen      uint64
+}
+
+// downloadState holds core binary installer and GeoIP/GeoSite updater state.
+type downloadState struct {
+	InstallingCore bool
+	InstallStatus  string
+	UpdatingGeo    bool
+	GeoStatus      string
+	GeoFiles       []model.GeoFileStatus
+	downloadMu     sync.Mutex
+	installCancel  context.CancelFunc
+	installGen     uint64
+	geoCancel      context.CancelFunc
+	geoGen         uint64
+}
+
+// settingsSyncState holds async settings-write guards, follow-profile inspection, and OS/OTA hooks.
+type settingsSyncState struct {
+	pendingClashImports map[string]bool
+	SavingDNSMode       bool
+	SavingPreference    bool
+	ApplyingInbound     bool
+	FlushingDNS         bool
+	networkChanged      atomic.Bool
+	EffectiveFollow     profile.EffectiveFollowSettings
+	effectiveGen        uint64
+	AppUpdate           AppUpdateState
+	updateHooks         AppUpdateHooks
+	loginHooksMu        sync.Mutex
+	loginHooks          LoginHooks
 }
 
 // New constructs the application controller.
@@ -268,44 +197,41 @@ func New(pm *profile.Manager, cm *core.Manager) *App {
 	logStore, _ := applog.NewStore(filepath.Join(pm.DataDir(), "logs"))
 	s := pm.Settings()
 	a := &App{
-		PM:                 pm,
-		CM:                 cm,
-		LogStore:           logStore,
-		Page:               PageOverview,
-		PrevPage:           PageOverview,
-		SettingsData:       s,
-		CoreInfo:           cm.Info(),
-		ServiceInfo:        cm.InspectService(),
-		Profiles:           pm.Profiles(),
-		ExpandedGroups:     make(map[string]bool),
-		LogAutoScroll:      true,
-		DraftRuleType:      "domain_suffix",
-		DraftRuleOut:       "direct",
-		DraftRulePrep:      true,
-		MihomoPathDraft:        s.MihomoPath,
-		MixedPortDraft:         fmt.Sprintf("%d", s.MixedPort),
-		DelayTestURLDraft:      s.DelayTestURL,
-		DelayTimeoutDraft:      fmt.Sprint(s.DelayTestTimeoutMs),
-		ScriptTimeoutDraft:     fmt.Sprint(s.ScriptTimeoutMs),
-		APIPortDraft:           fmt.Sprintf("%d", s.ClashAPIPort),
-		APISecretDraft:         s.ClashAPISecret,
-		SystemProxyBypassDraft: s.SystemProxyBypass,
-		TUNInterfaceDraft:      s.TUNInterfaceName,
-		TUNMTUDraft:            fmt.Sprintf("%d", s.TUNMTU),
-		GeoDataDirDraft:        s.GeoDataDir,
-		UIFontDraft:            float64(s.UIFontSize),
-		EffectiveFollow:        pm.InspectEffectiveFollowSettings(s),
-		LocalIP:            detectLocalIPv4(),
-		qualityChecker:     diagnostics.New(pm.DataDir()),
-		exitMapState:       exitMapState{selfLoc: locate.New(pm.DataDir())},
-		AppMemoryBytes:     sampleAppMemory(),
-		TrafficHistory:     make([]model.TrafficSample, maxTrafficSamples),
-		proxyGuardWakeCh:   make(chan struct{}, 1),
-		ProxiesScrolled:    ui.NewScrollState(),
-		SettingsScroll:     ui.NewScrollState(),
-		ProfilesScroll:     ui.NewScrollState(),
-		rev:                ui.NewSignal(uint64(0)),
-		syncWakeCh:         make(chan struct{}, 1),
+		PM:           pm,
+		CM:           cm,
+		LogStore:     logStore,
+		Page:         PageOverview,
+		PrevPage:     PageOverview,
+		SettingsData: s,
+		Profiles:     pm.Profiles(),
+		uiBridgeState: uiBridgeState{
+			rev: ui.NewSignal(uint64(0)),
+		},
+		coreRuntimeState: coreRuntimeState{
+			CoreInfo:         cm.Info(),
+			proxyGuardWakeCh: make(chan struct{}, 1),
+			syncWakeCh:       make(chan struct{}, 1),
+		},
+		serviceState: serviceState{
+			ServiceInfo: cm.InspectService(),
+		},
+		telemetryState: telemetryState{
+			LocalIP:        detectLocalIPv4(),
+			AppMemoryBytes: sampleAppMemory(),
+			TrafficHistory: make([]model.TrafficSample, maxTrafficSamples),
+		},
+		exitMapState: exitMapState{
+			selfLoc: locate.New(pm.DataDir()),
+		},
+		qualityState: qualityState{
+			qualityChecker: diagnostics.New(pm.DataDir()),
+		},
+		proxyState: proxyState{
+			ExpandedGroups: make(map[string]bool),
+		},
+		settingsSyncState: settingsSyncState{
+			EffectiveFollow: pm.InspectEffectiveFollowSettings(s),
+		},
 	}
 	a.activePage.Store(PageOverview)
 	pm.SetEffectiveMixedPortProvider(a.activeEffectiveMixedPort)
@@ -511,7 +437,6 @@ func (a *App) OnCoreState(info model.CoreInfo) {
 				a.seenConnByID = nil
 				a.connActiveSet = nil
 				a.connUsage = nil
-				a.ShowConnModal = false
 				a.FreeOSMemoryAsync()
 			}
 		}
@@ -544,14 +469,12 @@ func (a *App) OnLog(entry model.LogEntry) {
 
 // SyncLogsForView lazily loads only the matching tail window from disk off the UI thread while the Logs page is open.
 // It reports whether it started a load.
-func (a *App) SyncLogsForView() bool {
+func (a *App) SyncLogsForView(lvl int, search string) bool {
 	a.logPaused.Store(a.LogPaused)
 	if a.LogStore == nil || a.Page != PageLogs || a.WindowHidden.Load() {
 		return false
 	}
 	rev := a.LogStore.Revision()
-	lvl := a.LogLevelIdx
-	search := a.LogSearch
 
 	if a.hasLoadedLogs && a.loadedLogRev == rev && a.loadedLogLevel == lvl && a.loadedLogSearch == search {
 		return false
@@ -678,10 +601,6 @@ func (a *App) OnWindowClosed() {
 	a.seenConnByID = nil
 	a.connActiveSet = nil
 	a.connUsage = nil
-	a.ShowConnModal = false
-	a.ChartPtsDown = nil
-	a.ChartPtsUp = nil
-	a.ChartSlopes = nil
 	a.FreeOSMemoryAndTrimAsync()
 }
 
@@ -699,7 +618,6 @@ func (a *App) ReleaseHiddenData() {
 	a.seenConnByID = nil
 	a.connActiveSet = nil
 	a.connUsage = nil
-	a.ShowConnModal = false
 	a.FreeOSMemoryAndTrimAsync()
 }
 
@@ -763,11 +681,12 @@ func (a *App) currentPage() string {
 	return PageOverview
 }
 
-// SetOverviewVisible tracks whether the Overview page is currently visible; on entry it refreshes app RSS
-// and recalls where this device was last measured to be, for its exit map.
+// SetOverviewVisible tracks whether the Overview page is currently visible; on entry it flushes
+// buffered traffic samples, refreshes app RSS, and recalls where this device was last measured to be.
 func (a *App) SetOverviewVisible(visible bool) {
 	was := a.overviewVisible.Swap(visible)
 	if visible && !was {
+		a.FlushHiddenTraffic()
 		a.RefreshAppMemoryAsync()
 		a.recallSelf()
 	}
@@ -789,8 +708,13 @@ func (a *App) RefreshAppMemoryAsync() {
 				return
 			}
 			a.AppMemoryBytes = appMem
-			if coreMem > 0 && a.CoreInfo.Status == model.CoreRunning {
-				a.MemoryBytes = coreMem
+			if a.CoreInfo.Status == model.CoreRunning {
+				if coreMem <= 0 {
+					coreMem = a.streamedCoreMem.Load()
+				}
+				if coreMem > 0 {
+					a.MemoryBytes = coreMem
+				}
 			}
 		})
 	}()
@@ -1183,12 +1107,12 @@ func (a *App) startStreams() {
 				return
 			}
 			_ = client.StreamTraffic(ctx, func(sample model.TrafficSample) {
-				if a.WindowHidden.Load() {
+				if a.WindowHidden.Load() || !a.overviewVisible.Load() {
 					a.recordHiddenTraffic(sample)
 					return
 				}
 				a.UpdateUI(func() {
-					if a.WindowHidden.Load() {
+					if a.WindowHidden.Load() || !a.overviewVisible.Load() {
 						a.recordHiddenTraffic(sample)
 						return
 					}
@@ -1211,7 +1135,7 @@ func (a *App) startStreams() {
 			}
 			err := client.StreamMemory(ctx, func(mem int64) {
 				a.streamedCoreMem.Store(mem)
-				if a.WindowHidden.Load() {
+				if a.WindowHidden.Load() || !a.overviewVisible.Load() {
 					return
 				}
 				displayMem := mem
@@ -1219,7 +1143,7 @@ func (a *App) startStreams() {
 					displayMem = osMem
 				}
 				a.UpdateUI(func() {
-					if a.WindowHidden.Load() || a.CoreInfo.Status != model.CoreRunning {
+					if a.WindowHidden.Load() || !a.overviewVisible.Load() || a.CoreInfo.Status != model.CoreRunning {
 						return
 					}
 					a.MemoryBytes = displayMem
@@ -1265,8 +1189,8 @@ func (a *App) startStreams() {
 			if page == PageConnections || page == PageOverview || page == PageMap {
 				if snap, err := client.GetConnections(ctx); err == nil {
 					takenAt := time.Now()
-					// The Map page shows no memory: only the pages that do sample it.
-					withMemory := page != PageMap
+					// Only the Overview page shows memory usage; skip OS process sampling on other tabs.
+					withMemory := page == PageOverview
 					var appMem, coreMem int64
 					if withMemory {
 						appMem = sampleAppMemory()
@@ -2582,10 +2506,9 @@ func (a *App) RefreshGeoStatus() {
 	a.GeoFiles = core.InspectGeoFiles(a.SettingsData, a.PM.DataDir())
 }
 
-// ApplyGeoDataDir persists the draft GeoData directory, updates the core manager, and refreshes status.
-func (a *App) ApplyGeoDataDir() {
-	dir := strings.TrimSpace(a.GeoDataDirDraft)
-	a.GeoDataDirDraft = dir
+// ApplyGeoDataDir persists the GeoData directory, updates the core manager, and refreshes status.
+func (a *App) ApplyGeoDataDir(dir string) {
+	dir = strings.TrimSpace(dir)
 	a.SettingsData.GeoDataDir = dir
 	_ = a.PM.SaveSettings(a.SettingsData)
 	a.CM.SetGeoDataDir(dir)
@@ -2700,7 +2623,6 @@ func (a *App) SaveCorePath(path, notifyMsg string) {
 		a.Notify(err.Error())
 		return
 	}
-	a.MihomoPathDraft = cleaned
 	a.SettingsData.MihomoPath = cleaned
 	if notifyMsg != "" {
 		a.Notify(notifyMsg)

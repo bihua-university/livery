@@ -88,9 +88,6 @@ func (a *App) ApplyInbound(field string) {
 		a.UpdateUI(func() {
 			a.ApplyingInbound = false
 			if err != nil {
-				if field == "mixed-port" {
-					a.MixedPortDraft = fmt.Sprint(a.SettingsData.MixedPort)
-				}
 				a.Notify(a.Tr("入站设置热更新失败：", "Live inbound update failed: ") + err.Error())
 				return
 			}

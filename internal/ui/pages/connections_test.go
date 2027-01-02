@@ -11,6 +11,7 @@ import (
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
+	"github.com/bihua-university/livery/internal/theme"
 )
 
 // TestConnectionsStayAtTheTopAsRatesReorderThem checks that a table sorted by speed keeps showing
@@ -41,16 +42,19 @@ func TestConnectionsStayAtTheTopAsRatesReorderThem(t *testing.T) {
 		}
 		return conns
 	}
-	a.ConnSort = ui.SortOrder{Column: "down-rate", Descending: true}
+	cst := NewConnectionsState()
+	cst.Sort.Set(ui.SortOrder{Column: "down-rate", Descending: true})
 	a.Conns = snapshot(false)
 
-	tester := pageTester(a, Connections, 960, 400)
+	tester := pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		ConnectionsWith(a, cst, p, ts)
+	}, 960, 400)
 	// Rows are sorted off the main thread.
 	waitFirst := func(host string) {
 		t.Helper()
 		for range 200 {
 			tester.Frame()
-			if rows := a.ConnectionRows(); len(rows) == n && app.ConnectionAddress(rows[0]) == host {
+			if rows := a.ConnectionRows(cst.Tab.Peek(), cst.Search.Peek(), cst.Sort.Peek()); len(rows) == n && app.ConnectionAddress(rows[0]) == host {
 				tester.Frame()
 				return
 			}

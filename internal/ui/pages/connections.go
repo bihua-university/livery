@@ -3,6 +3,7 @@ package pages
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -18,9 +19,37 @@ import (
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
-// Connections renders the active and closed network connections directly on the page canvas
-// with borderless ghost controls and clean tabular hierarchy.
+// ConnectionsState holds Connections-page-local UI state (tab, filter, sort, detail modal).
+type ConnectionsState struct {
+	Tab        *ui.Signal[int] // 0=Active, 1=Closed
+	Search     *ui.Signal[string]
+	Sort       *ui.Signal[ui.SortOrder]
+	SelectedID *ui.Signal[string]
+	ShowDetail *ui.Signal[bool]
+}
+
+// NewConnectionsState constructs default UI state for the Connections page.
+func NewConnectionsState() *ConnectionsState {
+	return &ConnectionsState{
+		Tab:        ui.NewSignal(0),
+		Search:     ui.NewSignal(""),
+		Sort:       ui.NewSignal(ui.SortOrder{}),
+		SelectedID: ui.NewSignal(""),
+		ShowDetail: ui.NewSignal(false),
+	}
+}
+
+// Connections renders the Connections page with fresh standalone page state.
 func Connections(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ConnectionsWith(a, nil, p, ts)
+}
+
+// ConnectionsWith renders the active and closed network connections directly on the page canvas
+// with borderless ghost controls and clean tabular hierarchy.
+func ConnectionsWith(a *app.App, cst *ConnectionsState, p theme.Palette, ts theme.TypeScale) {
+	if cst == nil {
+		cst = NewConnectionsState()
+	}
 	c := ui.Current()
 	ghostBtn := s.Of(
 		s.Height(28),
@@ -34,14 +63,12 @@ func Connections(a *app.App, p theme.Palette, ts theme.TypeScale) {
 
 	ui.Column().Style(pageStyle).Children(func() {
 		ui.Row().Style(toolbarStyle).Children(func() {
-			tab, commitTab := components.Field(a, &a.ConnFilterTab)
-			components.SegmentedFunc(p, ts, tab, []func() string{
+			components.SegmentedFunc(p, ts, cst.Tab, []func() string{
 				live(a, func() string { return fmt.Sprintf("%s (%d)", a.Tr("活跃连接", "Active"), len(a.Conns)) }),
 				live(a, func() string { return fmt.Sprintf("%s (%d)", a.Tr("已关闭", "Closed"), len(a.ClosedConns)) }),
-			}).Key("conn-tab-seg").OnChange(commitTab)
+			}).Key("conn-tab-seg")
 
-			search, commitSearch := components.Field(a, &a.ConnSearch)
-			ui.SearchField(search).OnChange(commitSearch).
+			ui.SearchField(cst.Search).
 				Placeholder(a.Tr("搜索域名、IP、规则或链...", "Filter host, IP, rule, chain...")).
 				Key("conn-search").Style(s.Width(260))
 
@@ -83,7 +110,9 @@ func Connections(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			})
 		})
 
-		rows := ui.NewMemoFunc(live(a, a.ConnectionRows), nil)
+		rows := ui.NewMemoFunc(live(a, func() []model.Connection {
+			return a.ConnectionRows(cst.Tab.Get(), cst.Search.Get(), cst.Sort.Get())
+		}), nil)
 		tableTheme := live(a, func() *ui.Theme {
 			return theme.BuildTableTheme(c.Theme().Dark, a.SettingsData.UIFontSize)
 		})
@@ -98,16 +127,18 @@ func Connections(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					components.EmptyState(p, ts, icons.Connections, msg, "", nil)
 				})
 			}, func() {
-				ui.DynamicOn(live(a, func() bool { return a.ConnFilterTab == 1 }), func(closed bool) {
-					connectionsTable(a, p, ts, rows, closed)
+				ui.DynamicOn(func() bool { return cst.Tab.Get() == 1 }, func(closed bool) {
+					connectionsTable(a, cst, p, ts, rows, closed)
 				})
 			})
 		})
 	})
+
+	connDetailModal(a, cst, p, ts)
 }
 
 // connectionsTable lists rows. Closed connections have no rates, so their table has no such columns.
-func connectionsTable(a *app.App, p theme.Palette, ts theme.TypeScale, rows *ui.Memo[[]model.Connection], closed bool) {
+func connectionsTable(a *app.App, cst *ConnectionsState, p theme.Palette, ts theme.TypeScale, rows *ui.Memo[[]model.Connection], closed bool) {
 	cols := []ui.TableColumn{
 		{ID: "host", Sortable: true, Title: a.Tr("目标地址", "Host"), MinWidth: 190},
 		{ID: "type", Sortable: true, Title: a.Tr("类型", "Type"), Width: 78},
@@ -122,9 +153,6 @@ func connectionsTable(a *app.App, p theme.Palette, ts theme.TypeScale, rows *ui.
 	if closed {
 		cols = slices.DeleteFunc(cols, func(c ui.TableColumn) bool { return c.ID == "down-rate" || c.ID == "up-rate" })
 	}
-
-	order := components.Synced(a, &a.ConnSort)
-	selected := components.Synced(a, &a.SelectedConnID)
 
 	mono := s.Of(s.FontSize(ts.XS), s.Font(theme.MonoFont()), s.FontFeatures("tnum"), s.SingleLine(true))
 	ruleBtnStyle := s.Of(
@@ -172,19 +200,87 @@ func connectionsTable(a *app.App, p theme.Palette, ts theme.TypeScale, rows *ui.
 			ui.Text(live(a, func() string { return time.Since(start).Truncate(time.Second).String() })).
 				Style(mono, s.PaddingRight(10), s.TextColor(p.ForegroundSubtle))
 		}
-	}).Sort(order).
-		Select(selected).
+	}).Sort(cst.Sort).
+		Select(cst.SelectedID).
 		RowHeight(34).
 		// Every snapshot may reorder the rows: stay where the user scrolled to, instead of
 		// following the connection that was at the top.
 		KeepOffset(true).
 		OnActivate(func(conn model.Connection) {
-			a.SelectedConnID = conn.ID
-			a.ShowConnModal = true
-			a.Touch()
+			cst.SelectedID.Set(conn.ID)
+			cst.ShowDetail.Set(true)
 		}).
 		Style(s.Width(s.Fill), s.Height(s.Fill)).
 		Key("conn-table")
+}
+
+// selectedConnection returns the connection the details modal is about, active or closed.
+func selectedConnection(a *app.App, id string) (model.Connection, bool) {
+	for i := range a.Conns {
+		if a.Conns[i].ID == id {
+			return a.Conns[i], true
+		}
+	}
+	for i := range a.ClosedConns {
+		if a.ClosedConns[i].ID == id {
+			return a.ClosedConns[i], true
+		}
+	}
+	return model.Connection{}, false
+}
+
+func connDetailModal(a *app.App, cst *ConnectionsState, p theme.Palette, ts theme.TypeScale) {
+	// The modal closes once its connection is gone from both lists.
+	ui.Watch(live(a, func() bool {
+		if !cst.ShowDetail.Get() {
+			return false
+		}
+		_, ok := selectedConnection(a, cst.SelectedID.Get())
+		return !ok
+	}), func(gone, _ bool) {
+		if gone {
+			cst.ShowDetail.Set(false)
+		}
+	})
+	components.SignalModalShell(p, cst.ShowDetail, 520, func() {
+		id := cst.SelectedID.Peek()
+		conn, _ := selectedConnection(a, id)
+		// Its traffic keeps counting while the modal shows.
+		traffic := live(a, func() string {
+			c, ok := selectedConnection(a, id)
+			if !ok {
+				c = conn
+			}
+			return fmt.Sprintf("↓ %s  ↑ %s", components.FormatBytes(c.Download), components.FormatBytes(c.Upload))
+		})
+		ui.Text(a.Tr("连接详情", "Connection Details")).Style(modalTitle(p, ts))
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			components.KeyValueRow(p, ts, "ID", conn.ID, true)
+			components.KeyValueRow(p, ts, a.Tr("域名", "Host"), conn.Metadata.Host, true)
+			components.KeyValueRow(p, ts, a.Tr("目标 IP", "Destination"), conn.Metadata.DestinationIP+":"+conn.Metadata.DestinationPort, true)
+			components.KeyValueRow(p, ts, a.Tr("来源", "Source"), conn.Metadata.SourceIP+":"+conn.Metadata.SourcePort, true)
+			components.KeyValueRow(p, ts, a.Tr("协议", "Network/Type"), conn.Metadata.Network+" / "+conn.Metadata.Type, true)
+			if conn.Metadata.ProcessPath != "" {
+				components.KeyValueRow(p, ts, a.Tr("进程", "Process"), filepath.Base(conn.Metadata.ProcessPath), true)
+			}
+			components.KeyValueRow(p, ts, a.Tr("匹配规则", "Rule"), conn.Rule+" ("+conn.RulePayload+")", true)
+			components.KeyValueRow(p, ts, a.Tr("代理链", "Chains"), strings.Join(conn.Chains, " → "), true)
+			components.KeyValueRow(p, ts, a.Tr("流量", "Traffic"), traffic, true)
+		})
+		components.ModalActions(func() {
+			components.ActionButton(p, ts, nil, a.Tr("关闭窗口", "Close")).OnClick(func() {
+				cst.ShowDetail.Set(false)
+			})
+			if cst.Tab.Peek() == 0 {
+				components.PrimaryActionButton(p, ts, icons.X, a.Tr("断开此连接", "Close Connection")).OnClick(func() {
+					cst.ShowDetail.Set(false)
+					go func() {
+						_ = a.APIClient().CloseConnection(context.Background(), id)
+					}()
+				})
+			}
+		})
+	})
 }
 
 func formatConnectionChains(p theme.Palette, chains []string) (string, s.Color) {

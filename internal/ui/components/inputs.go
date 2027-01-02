@@ -50,32 +50,26 @@ func toggleTrack(el ui.Element, p theme.Palette, on *ui.Signal[bool], w, h float
 	})
 }
 
-// LabeledInput renders a label above a full-width single-line text input editing *val, and
-// returns the input. onSubmit, if any, runs as Enter is pressed in it.
-func LabeledInput(t Tracker, p theme.Palette, ts theme.TypeScale, key, label, placeholder string, val *string, onSubmit func()) ui.Element {
-	var input ui.Element
-	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
-		ui.Text(label).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
-		input = TextField(t, val, placeholder, onSubmit).Key(key).Style(s.Width(s.Fill), s.Height(32))
-	})
-	return input
-}
-
-// TextField renders a single-line text input editing the App's field *val. onSubmit, if any,
-// runs as Enter is pressed in it, after the field holds what was typed.
-func TextField(t Tracker, val *string, placeholder string, onSubmit func()) *ui.TextInputElement {
-	sig, commit := Field(t, val)
-	in := ui.TextInput(sig).OnChange(commit)
+// TextField renders a single-line text input directly bound to a local MyGo signal.
+func TextField(sig *ui.Signal[string], placeholder string, onSubmit func()) *ui.TextInputElement {
+	in := ui.TextInput(sig)
 	if placeholder != "" {
 		in = in.Placeholder(placeholder)
 	}
 	if onSubmit != nil {
-		in = in.OnSubmit(func() {
-			onSubmit()
-			t.Touch()
-		})
+		in = in.OnSubmit(onSubmit)
 	}
 	return in
+}
+
+// LabeledInput renders a label above a full-width single-line text input bound to a local signal.
+func LabeledInput(p theme.Palette, ts theme.TypeScale, key, label, placeholder string, sig *ui.Signal[string], onSubmit func()) ui.Element {
+	var input ui.Element
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
+		ui.Text(label).Style(s.FontSize(ts.SM), s.FontWeight(s.Medium), s.TextColor(p.ForegroundSubtle), s.SingleLine(true))
+		input = TextField(sig, placeholder, onSubmit).Key(key).Style(s.Width(s.Fill), s.Height(32))
+	})
+	return input
 }
 
 // LabeledSelect renders a label above a full-width select drop-down editing *val, calling
@@ -100,10 +94,9 @@ func Checkbox(t Tracker, key string, val *bool, label string, onChange func()) u
 	return el
 }
 
-// ModalShell renders a dialog overlay container following the dialog radius hierarchy. It
-// shows while the App's field *open is true; closing it (Escape, the backdrop) sets it false.
-func ModalShell(t Tracker, p theme.Palette, open *bool, width float32, fn func()) {
-	ui.DialogBase(Synced(t, open), func(backdrop, panel ui.Element) {
+// SignalModalShell renders a dialog overlay container directly controlled by a local bool signal.
+func SignalModalShell(p theme.Palette, open *ui.Signal[bool], width float32, fn func()) {
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Background(s.RGBA(0, 0, 0, 0.48)))
 		panel.Style(
 			s.Width(width),
@@ -119,6 +112,12 @@ func ModalShell(t Tracker, p theme.Palette, open *bool, width float32, fn func()
 		)
 		fn()
 	})
+}
+
+// ModalShell renders a dialog overlay container following the dialog radius hierarchy. It
+// shows while the App's field *open is true; closing it (Escape, the backdrop) sets it false.
+func ModalShell(t Tracker, p theme.Palette, open *bool, width float32, fn func()) {
+	SignalModalShell(p, Synced(t, open), width, fn)
 }
 
 // ModalActions renders a right-aligned action footer row for modal dialogs.

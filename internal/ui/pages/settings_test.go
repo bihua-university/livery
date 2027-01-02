@@ -10,6 +10,7 @@ import (
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
+	"github.com/bihua-university/livery/internal/theme"
 )
 
 func TestSettingsSoftwareUpdatesSection(t *testing.T) {
@@ -253,7 +254,11 @@ func TestSettingsDirtyStateButtonsAndUnsavedHint(t *testing.T) {
 	t.Cleanup(a.Shutdown)
 	a.SetMainRunner(func(fn func()) { fn() })
 
-	tester := pageTester(a, Settings, 960, 900)
+	sst := NewSettingsState(a)
+	tester := pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		sst.Watch(a)
+		SettingsWith(a, sst, p, ts)
+	}, 960, 900)
 
 	btn, ok := tester.AccessNamed("应用端口与核心设置")
 	if !ok {
@@ -266,22 +271,37 @@ func TestSettingsDirtyStateButtonsAndUnsavedHint(t *testing.T) {
 		t.Fatalf("expected no unsaved hint when clean, texts: %v", tester.Texts())
 	}
 
-	// Mutate MixedPortDraft -> dirty state shows unsaved chip and enables Apply button.
-	a.MixedPortDraft = "7897"
-	a.Touch()
+	// Mutate MixedPort draft -> dirty state shows unsaved chip and enables Apply button.
+	sst.MixedPort.Set("7897")
 	tester.Frame()
 
 	btn, _ = tester.AccessNamed("应用端口与核心设置")
 	if btn.Disabled {
-		t.Fatal("expected 应用端口与核心设置 button enabled after editing MixedPortDraft")
+		t.Fatal("expected 应用端口与核心设置 button enabled after editing MixedPort draft")
 	}
 	if !tester.HasText("有未保存修改") {
 		t.Fatalf("expected 有未保存修改 hint when port draft is dirty, texts: %v", tester.Texts())
 	}
 
-	// Revert MixedPortDraft back to 7890 -> button returns to disabled and hint disappears.
-	a.MixedPortDraft = "7890"
+	// Toggling ApplyingInbound true -> false must re-enable the Apply button when ports are dirty
+	// (guarding against short-circuiting a.Track() on a.ApplyingInbound || !portsDirty()).
+	a.ApplyingInbound = true
 	a.Touch()
+	tester.Frame()
+	btn, _ = tester.AccessNamed("应用端口与核心设置")
+	if !btn.Disabled {
+		t.Fatal("expected 应用端口与核心设置 disabled while ApplyingInbound is true")
+	}
+	a.ApplyingInbound = false
+	a.Touch()
+	tester.Frame()
+	btn, _ = tester.AccessNamed("应用端口与核心设置")
+	if btn.Disabled {
+		t.Fatal("expected 应用端口与核心设置 re-enabled after ApplyingInbound returns false")
+	}
+
+	// Revert MixedPort draft back to 7890 -> button returns to disabled and hint disappears.
+	sst.MixedPort.Set("7890")
 	tester.Frame()
 
 	btn, _ = tester.AccessNamed("应用端口与核心设置")
@@ -293,8 +313,7 @@ func TestSettingsDirtyStateButtonsAndUnsavedHint(t *testing.T) {
 	}
 
 	// Editing TUN MTU enables 应用 TUN 设置 without making core ports dirty.
-	a.TUNMTUDraft = "1500"
-	a.Touch()
+	sst.TUNMTU.Set("1500")
 	tester.Frame()
 
 	btn, _ = tester.AccessNamed("应用端口与核心设置")
@@ -306,7 +325,7 @@ func TestSettingsDirtyStateButtonsAndUnsavedHint(t *testing.T) {
 		t.Fatal("expected 应用 TUN 设置 button")
 	}
 	if tunBtn.Disabled {
-		t.Fatal("expected 应用 TUN 设置 enabled after editing TUNMTUDraft")
+		t.Fatal("expected 应用 TUN 设置 enabled after editing TUNMTU draft")
 	}
 
 	scrollToShow(t, tester, ui.Point{X: 480, Y: 450}, 900, "应用 TUN 设置")
@@ -401,13 +420,73 @@ func TestSettingsCorePortsIgnoreSubmitWhileApplyingInbound(t *testing.T) {
 	a.SetMainRunner(func(fn func()) { fn() })
 
 	origPort := a.PM.Settings().ClashAPIPort
-	a.APIPortDraft = "19091"
+	sst := NewSettingsState(a)
+	sst.APIPort.Set("19091")
 	a.ApplyingInbound = true
 
-	tester := pageTester(a, Settings, 960, 900)
-	commitCoreSettings(a)
+	tester := pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		sst.Watch(a)
+		SettingsWith(a, sst, p, ts)
+	}, 960, 900)
+	commitCoreSettings(a, sst)
 	if got := a.PM.Settings().ClashAPIPort; got != origPort {
 		t.Fatalf("commitCoreSettings must be a no-op while ApplyingInbound is true: got %d, want %d", got, origPort)
+	}
+
+	assertCleanReactiveState(t, tester)
+}
+
+func TestSettingsDraftsSyncOnExternalChanges(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := profile.NewManager(dir)
+	if err != nil {
+		t.Fatalf("profile.NewManager: %v", err)
+	}
+	cm := core.NewManager(dir, dir, nil, nil)
+	a := app.New(pm, cm)
+	t.Cleanup(a.Shutdown)
+	a.SettingsData.MihomoPath = "/missing/mihomo"
+	a.SettingsData.GeoDataDir = "/missing/geo"
+
+	sst := NewSettingsState(a)
+	tester := pageTester(a, func(a *app.App, p theme.Palette, ts theme.TypeScale) {
+		sst.Watch(a)
+		SettingsWith(a, sst, p, ts)
+	}, 960, 900)
+
+	// Unsaved mixed-port draft must survive unrelated external updates and AllowLAN inbound patches.
+	sst.MixedPort.Set("7897")
+	a.SettingsData.MihomoPath = ""
+	a.SettingsData.GeoDataDir = ""
+	a.ApplyingInbound = true
+	a.Touch()
+	tester.Frame()
+
+	a.ApplyingInbound = false
+	a.Touch()
+	tester.Frame()
+
+	if got := sst.MihomoPath.Peek(); got != "" {
+		t.Fatalf("expected MihomoPath draft synced to empty, got %q", got)
+	}
+	if got := sst.GeoDataDir.Peek(); got != "" {
+		t.Fatalf("expected GeoDataDir draft synced to empty, got %q", got)
+	}
+	if got := sst.MixedPort.Peek(); got != "7897" {
+		t.Fatalf("expected unsaved MixedPort draft preserved across AllowLAN apply, got %q", got)
+	}
+
+	// Failed mixed-port live apply must revert MixedPort draft to the committed port.
+	sst.applyingMixedPort = true
+	a.ApplyingInbound = true
+	a.Touch()
+	tester.Frame()
+	a.ApplyingInbound = false
+	a.Touch()
+	tester.Frame()
+
+	if got := sst.MixedPort.Peek(); got != "7890" {
+		t.Fatalf("expected MixedPort draft reverted to 7890 after failed live apply, got %q", got)
 	}
 
 	assertCleanReactiveState(t, tester)

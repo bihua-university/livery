@@ -19,6 +19,20 @@ import (
 // EditorKind distinguishes what buffer is currently loaded in editorModal.
 type EditorKind uint8
 
+// editorState holds the shared YAML/JavaScript code editor modal state.
+type editorState struct {
+	EditingProfileID    string
+	EditorKind          EditorKind
+	ShowEditorModal     bool
+	EditorTitle         string
+	EditorReadOnly      bool
+	EditorScriptEnabled bool
+	EditorState         *editor.State
+	EditorError         string
+	SavingEditor        bool
+	SavingScript        bool
+}
+
 const (
 	EditorNone EditorKind = iota
 	EditorProfile

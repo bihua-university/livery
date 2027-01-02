@@ -607,6 +607,8 @@ func trafficChart(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		Label: axisLabel,
 		Gap:   8,
 	}
+	var ptsDown, ptsUp [][2]float32
+	var slopes []float32
 	chart.Plot(axes, func(area ui.Element) {
 		area.Draw(func(painter *ui.Painter, r ui.Rect) {
 			d := series.Peek()
@@ -621,17 +623,17 @@ func trafficChart(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			}
 			// Render curves with GPU-native StrokePolyline + FillGradient strips instead of
 			// CPU-rasterized FillPath/StrokePath so MyGo's MaskAtlas never grows on chart frames.
-			a.ChartPtsDown = sampleMonotoneSeries(a.ChartPtsDown, &a.ChartSlopes, r, d.xs, d.down, d.hasDown)
+			ptsDown = sampleMonotoneSeries(ptsDown, &slopes, r, d.xs, d.down, d.hasDown)
 			if d.hasDown {
-				fillChartAreaStrips(painter, r, a.ChartPtsDown, down, 0.16)
+				fillChartAreaStrips(painter, r, ptsDown, down, 0.16)
 			}
-			painter.StrokePolyline(a.ChartPtsDown, 2, opaqueColor(down))
+			painter.StrokePolyline(ptsDown, 2, opaqueColor(down))
 
-			a.ChartPtsUp = sampleMonotoneSeries(a.ChartPtsUp, &a.ChartSlopes, r, d.xs, d.up, d.hasUp)
+			ptsUp = sampleMonotoneSeries(ptsUp, &slopes, r, d.xs, d.up, d.hasUp)
 			if d.hasUp {
-				fillChartAreaStrips(painter, r, a.ChartPtsUp, up, 0.12)
+				fillChartAreaStrips(painter, r, ptsUp, up, 0.12)
 			}
-			painter.StrokePolyline(a.ChartPtsUp, 1.8, opaqueColor(up))
+			painter.StrokePolyline(ptsUp, 1.8, opaqueColor(up))
 		})
 		// Draw follows no signal: paint the chart again as its data changes.
 		ui.Effect(func() {

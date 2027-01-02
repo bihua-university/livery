@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -16,15 +17,88 @@ import (
 	"github.com/bihua-university/livery/internal/ui/components"
 )
 
-// Profiles renders the subscription & local configuration management page as a single-column,
-// borderless canvas list aligned with the Proxies page.
+// ProfilesState holds window-lifetime UI state owned by the Profiles page
+// (scroll offset, modal visibility, and dialog draft fields).
+type ProfilesState struct {
+	Scroll *ui.ScrollState
+
+	ShowImport     *ui.Signal[bool]
+	ImportURL      *ui.Signal[string]
+	ImportName     *ui.Signal[string]
+	ImportUA       *ui.Signal[string]
+	ImportUseProxy *ui.Signal[bool]
+	Importing      *ui.Signal[bool]
+
+	ShowNew *ui.Signal[bool]
+	NewName *ui.Signal[string]
+
+	ShowMeta       *ui.Signal[bool]
+	metaBase       model.Profile
+	MetaName       *ui.Signal[string]
+	MetaURL        *ui.Signal[string]
+	MetaAutoUpdate *ui.Signal[bool]
+	MetaUseProxy   *ui.Signal[bool]
+	MetaOverrideIn *ui.Signal[bool]
+	MetaOverrideLg *ui.Signal[bool]
+	MetaPatchJSON  *ui.Signal[string]
+
+	ShowDelete     *ui.Signal[bool]
+	DeleteTargetID string
+}
+
+// NewProfilesState returns fresh default UI state for the Profiles page.
+func NewProfilesState() *ProfilesState {
+	return &ProfilesState{
+		Scroll:         ui.NewScrollState(),
+		ShowImport:     ui.NewSignal(false),
+		ImportURL:      ui.NewSignal(""),
+		ImportName:     ui.NewSignal(""),
+		ImportUA:       ui.NewSignal(""),
+		ImportUseProxy: ui.NewSignal(false),
+		Importing:      ui.NewSignal(false),
+		ShowNew:        ui.NewSignal(false),
+		NewName:        ui.NewSignal(""),
+		ShowMeta:       ui.NewSignal(false),
+		MetaName:       ui.NewSignal(""),
+		MetaURL:        ui.NewSignal(""),
+		MetaAutoUpdate: ui.NewSignal(false),
+		MetaUseProxy:   ui.NewSignal(false),
+		MetaOverrideIn: ui.NewSignal(false),
+		MetaOverrideLg: ui.NewSignal(false),
+		MetaPatchJSON:  ui.NewSignal(""),
+		ShowDelete:     ui.NewSignal(false),
+	}
+}
+
+func (pst *ProfilesState) openMeta(prof model.Profile) {
+	pst.metaBase = prof
+	pst.MetaName.Set(prof.Name)
+	pst.MetaURL.Set(prof.URL)
+	pst.MetaAutoUpdate.Set(prof.AutoUpdate)
+	pst.MetaUseProxy.Set(prof.UseProxyUpdate)
+	pst.MetaOverrideIn.Set(prof.Override.OverrideInbounds)
+	pst.MetaOverrideLg.Set(prof.Override.OverrideLog)
+	pst.MetaPatchJSON.Set(prof.Override.PatchJSON)
+	pst.ShowMeta.Set(true)
+}
+
+// Profiles renders the Profiles page with fresh local UI state.
 func Profiles(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ProfilesWith(a, nil, p, ts)
+}
+
+// ProfilesWith renders the subscription & local configuration management page as a single-column,
+// borderless canvas list aligned with the Proxies page.
+func ProfilesWith(a *app.App, pst *ProfilesState, p theme.Palette, ts theme.TypeScale) {
+	if pst == nil {
+		pst = NewProfilesState()
+	}
 	st := newProfileStyles(p, ts)
 
 	ui.Column().Style(pageStyle).Children(func() {
-		profilesToolbar(a, p, ts, st)
+		profilesToolbar(a, pst, p, ts, st)
 
-		ui.ScrollView().Key("profiles-scroll").TrackScroll(a.ProfilesScroll).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.ScrollView().Key("profiles-scroll").TrackScroll(pst.Scroll).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 0, 16, 0)).Children(func() {
 				// Primary section: profiles list directly on canvas.
 				ui.Row().Style(st.sectionHead).Children(func() {
@@ -37,7 +111,7 @@ func Profiles(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					ui.For(live(a, func() []profileRowModel { return profileRows(a) }), func(m profileRowModel) string {
 						return m.prof.ID
 					}, func(m profileRowModel) {
-						profileRow(a, p, ts, st, m)
+						profileRow(a, pst, p, ts, st, m)
 					})
 				})
 
@@ -50,6 +124,11 @@ func Profiles(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			})
 		})
 	})
+
+	importModal(a, pst, p, ts)
+	newProfileModal(a, pst, p, ts)
+	metaModal(a, pst, p, ts)
+	deleteProfileAlert(a, pst)
 }
 
 type profileStyles struct {
@@ -152,7 +231,7 @@ func newProfileStyles(p theme.Palette, ts theme.TypeScale) profileStyles {
 	}
 }
 
-func profilesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale, st profileStyles) {
+func profilesToolbar(a *app.App, pst *ProfilesState, p theme.Palette, ts theme.TypeScale, st profileStyles) {
 	ghostBtn := func(icon *ui.SVG, label string) ui.Element {
 		return ui.ButtonBase().Style(st.toolbarGhost).Children(func() {
 			ui.Icon(icon).Style(s.FontSize(14), s.TextColor(p.ForegroundSubtle))
@@ -162,19 +241,19 @@ func profilesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale, st profile
 	ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
 		components.PrimaryActionButton(p, ts, icons.Download, a.Tr("导入订阅链接", "Import URL")).
 			Style(s.Margin(0, 4, 0, 0)).
-			OnClick(a.Act(func() {
-				a.ImportURL = ""
-				a.ImportName = ""
-				a.ImportUA = ""
-				a.ShowImportModal = true
-			}))
+			OnClick(func() {
+				pst.ImportURL.Set("")
+				pst.ImportName.Set("")
+				pst.ImportUA.Set("")
+				pst.ShowImport.Set(true)
+			})
 		ghostBtn(icons.Folder, a.Tr("导入本地文件", "Import File")).OnClick(func() {
 			go a.PickLocalProfile()
 		})
-		ghostBtn(icons.Plus, a.Tr("新建空白配置", "New Blank")).OnClick(a.Act(func() {
-			a.NewProfileName = ""
-			a.ShowNewProfileModal = true
-		}))
+		ghostBtn(icons.Plus, a.Tr("新建空白配置", "New Blank")).OnClick(func() {
+			pst.NewName.Set("")
+			pst.ShowNew.Set(true)
+		})
 		ui.Spacer()
 		ghostBtn(icons.Code, a.Tr("查看运行配置", "Runtime Config")).Key("profiles-runtime-preview").OnClick(a.Act(a.OpenRuntimePreview))
 		ghostBtn(icons.Refresh, a.Tr("全部更新", "Update All")).OnClick(a.Act(a.RefreshAllProfilesAsync))
@@ -215,7 +294,7 @@ func profileSourceLabel(prof model.Profile) (display, tooltip string) {
 	return raw, raw
 }
 
-func profileRow(a *app.App, p theme.Palette, ts theme.TypeScale, st profileStyles, m profileRowModel) {
+func profileRow(a *app.App, pst *ProfilesState, p theme.Palette, ts theme.TypeScale, st profileStyles, m profileRowModel) {
 	prof := m.prof
 	look := st.rowNormal
 	nameWeight := s.Medium
@@ -307,10 +386,9 @@ func profileRow(a *app.App, p theme.Palette, ts theme.TypeScale, st profileStyle
 			iconBtn(icons.Edit, a.Tr("扩展脚本", "Profile Script"), st.ghostIcon, p.ForegroundSubtle).Key("prof-script-" + id).OnClick(a.Act(func() {
 				a.OpenProfileScriptEditor(id)
 			}))
-			iconBtn(icons.Sliders, a.Tr("覆写与属性", "Overrides & Info"), st.ghostIcon, p.ForegroundSubtle).OnClick(a.Act(func() {
-				a.MetaDraft = prof
-				a.ShowMetaModal = true
-			}))
+			iconBtn(icons.Sliders, a.Tr("覆写与属性", "Overrides & Info"), st.ghostIcon, p.ForegroundSubtle).OnClick(func() {
+				pst.openMeta(prof)
+			})
 			iconBtn(icons.Copy, a.Tr("复制一份", "Duplicate"), st.ghostIcon, p.ForegroundSubtle).OnClick(a.Act(func() {
 				if _, err := a.PM.Duplicate(id); err != nil {
 					a.Notify(err.Error())
@@ -320,10 +398,10 @@ func profileRow(a *app.App, p theme.Palette, ts theme.TypeScale, st profileStyle
 				a.Notify(a.Tr("已复制配置", "Profile duplicated"))
 			}))
 			if m.canDelete {
-				iconBtn(icons.Trash, a.Tr("删除", "Delete"), st.deleteIcon, p.ForegroundSubtle).OnClick(a.Act(func() {
-					a.DeleteTargetID = id
-					a.ShowDeleteAlert = true
-				}))
+				iconBtn(icons.Trash, a.Tr("删除", "Delete"), st.deleteIcon, p.ForegroundSubtle).OnClick(func() {
+					pst.DeleteTargetID = id
+					pst.ShowDelete.Set(true)
+				})
 			}
 			if m.active {
 				ui.Box().Style(st.activeSlot).Children(func() {
@@ -407,4 +485,148 @@ func globalScriptRow(a *app.App, p theme.Palette, ts theme.TypeScale, st profile
 				Disabled(live(a, func() bool { return a.SavingScript || a.IsCoreBusy() }))
 		})
 	})
+}
+
+func importModal(a *app.App, pst *ProfilesState, p theme.Palette, ts theme.TypeScale) {
+	components.SignalModalShell(p, pst.ShowImport, 460, func() {
+		ui.Text(a.Tr("导入订阅链接", "Import Subscription URL")).Style(modalTitle(p, ts))
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			ui.Text(a.Tr("订阅链接 (支持 Mihomo/Clash YAML / Base64)", "Subscription URL (Mihomo/Clash YAML / Base64)")).Style(fieldLabel(p, ts))
+			components.TextField(pst.ImportURL, "https://example.com/sub", nil).Key("imp-url").AutoFocus().Style(s.Width(s.Fill))
+
+			ui.Text(a.Tr("配置名称 (可选)", "Profile Name (optional)")).Style(fieldLabel(p, ts))
+			components.TextField(pst.ImportName, a.Tr("留空则自动识别", "Auto-detect if blank"), nil).Key("imp-name").Style(s.Width(s.Fill))
+
+			ui.Text("User-Agent").Style(fieldLabel(p, ts))
+			components.TextField(pst.ImportUA, "mihomo/1.19.0 (clash.meta; Livery)", nil).Key("imp-ua").Style(s.Width(s.Fill))
+
+			ui.Checkbox(pst.ImportUseProxy, a.Tr("通过当前本地代理端口下载", "Download via local proxy port")).Key("imp-proxy")
+		})
+		components.ModalActions(func() {
+			components.ActionButton(p, ts, nil, a.Tr("取消", "Cancel")).OnClick(func() {
+				pst.ShowImport.Set(false)
+			})
+			label := func() string {
+				if pst.Importing.Get() {
+					return a.Tr("下载中...", "Importing...")
+				}
+				return a.Tr("导入", "Import")
+			}
+			components.PrimaryActionButton(p, ts, icons.Download, label).
+				Disabled(pst.Importing.Get).
+				OnClick(func() {
+					if pst.Importing.Peek() {
+						return
+					}
+					u, name, ua, useP := pst.ImportURL.Peek(), pst.ImportName.Peek(), pst.ImportUA.Peek(), pst.ImportUseProxy.Peek()
+					pst.Importing.Set(true)
+					go func() {
+						prof, err := a.PM.ImportRemote(context.Background(), name, u, ua, useP)
+						a.UpdateUI(func() {
+							pst.Importing.Set(false)
+							if err != nil {
+								a.Notify(a.Tr("导入失败: ", "Import failed: ") + err.Error())
+								return
+							}
+							a.Profiles = a.PM.Profiles()
+							pst.ShowImport.Set(false)
+							a.ActivateProfile(prof.ID)
+						})
+					}()
+				})
+		})
+	})
+}
+
+func newProfileModal(a *app.App, pst *ProfilesState, p theme.Palette, ts theme.TypeScale) {
+	components.SignalModalShell(p, pst.ShowNew, 380, func() {
+		ui.Text(a.Tr("新建空白配置", "New Blank Profile")).Style(modalTitle(p, ts))
+		components.TextField(pst.NewName, a.Tr("配置名称", "Profile name"), nil).Key("new-prof-name").AutoFocus().Style(s.Width(s.Fill))
+		components.ModalActions(func() {
+			components.ActionButton(p, ts, nil, a.Tr("取消", "Cancel")).OnClick(func() {
+				pst.ShowNew.Set(false)
+			})
+			components.PrimaryActionButton(p, ts, icons.Plus, a.Tr("创建", "Create")).OnClick(a.Act(func() {
+				prof, err := a.PM.CreateBlank(pst.NewName.Peek())
+				if err != nil {
+					a.Notify(err.Error())
+					return
+				}
+				a.Profiles = a.PM.Profiles()
+				pst.ShowNew.Set(false)
+				a.OpenProfileEditor(prof.ID)
+			}))
+		})
+	})
+}
+
+func metaModal(a *app.App, pst *ProfilesState, p theme.Palette, ts theme.TypeScale) {
+	components.SignalModalShell(p, pst.ShowMeta, 480, func() {
+		ui.Text(a.Tr("配置属性与覆写", "Profile Properties & Overrides")).Style(modalTitle(p, ts))
+		ui.Column().Style(s.Gap(10)).Children(func() {
+			ui.Text(a.Tr("名称", "Name")).Style(fieldLabel(p, ts))
+			components.TextField(pst.MetaName, "", nil).Key("meta-name").Style(s.Width(s.Fill))
+
+			if pst.metaBase.Kind == "remote" {
+				ui.Text(a.Tr("订阅链接", "Subscription URL")).Style(fieldLabel(p, ts))
+				components.TextField(pst.MetaURL, "", nil).Key("meta-url").Style(s.Width(s.Fill))
+
+				ui.Checkbox(pst.MetaAutoUpdate, a.Tr("定期自动更新订阅", "Auto-update subscription")).Key("meta-autoup")
+				ui.Checkbox(pst.MetaUseProxy, a.Tr("通过本地代理端口更新", "Update via local proxy")).Key("meta-proxyup")
+			}
+
+			ui.Divider()
+			ui.Text(a.Tr("运行时覆写 (Mixin)", "Runtime Overrides (Mixin)")).Style(s.FontSize(ts.SM), s.FontWeight(s.Semibold), s.TextColor(p.Foreground))
+			ui.Checkbox(pst.MetaOverrideIn, a.Tr("接管 Mixed 入站端口与局域网设置", "Override mixed inbound & LAN settings")).Key("meta-ov-in")
+			ui.Checkbox(pst.MetaOverrideLg, a.Tr("应用全局日志级别设置", "Apply global log level")).Key("meta-ov-log")
+
+			ui.Text(a.Tr("自定义 JSON/YAML Merge Patch (可选)", "Custom JSON/YAML Merge Patch (optional)")).Style(fieldLabel(p, ts))
+			ui.TextArea(pst.MetaPatchJSON).Placeholder(`{"dns": {"strategy": "prefer_ipv4"}}`).Key("meta-patch").Style(s.Height(90), s.Width(s.Fill))
+		})
+		components.ModalActions(func() {
+			components.ActionButton(p, ts, nil, a.Tr("取消", "Cancel")).OnClick(func() {
+				pst.ShowMeta.Set(false)
+			})
+			components.PrimaryActionButton(p, ts, icons.Check, a.Tr("保存", "Save")).OnClick(a.Act(func() {
+				draft := pst.metaBase
+				draft.Name = pst.MetaName.Peek()
+				draft.URL = pst.MetaURL.Peek()
+				draft.AutoUpdate = pst.MetaAutoUpdate.Peek()
+				draft.UseProxyUpdate = pst.MetaUseProxy.Peek()
+				draft.Override.OverrideInbounds = pst.MetaOverrideIn.Peek()
+				draft.Override.OverrideLog = pst.MetaOverrideLg.Peek()
+				draft.Override.PatchJSON = pst.MetaPatchJSON.Peek()
+				if err := a.PM.UpdateProfileMeta(draft); err != nil {
+					a.Notify(err.Error())
+					return
+				}
+				a.Profiles = a.PM.Profiles()
+				pst.ShowMeta.Set(false)
+				a.Notify(a.Tr("配置属性已保存", "Profile updated"))
+				if draft.ID == a.SettingsData.ActiveProfileID {
+					a.RefreshEffectiveFollowSettings()
+					if a.CoreInfo.Status == model.CoreRunning {
+						a.ApplyProfileChanges()
+					}
+				}
+			}))
+		})
+	})
+}
+
+func deleteProfileAlert(a *app.App, pst *ProfilesState) {
+	ui.AlertDialog(pst.ShowDelete,
+		a.Tr("删除配置", "Delete Profile"),
+		a.Tr("确定要删除此配置文件吗？此操作无法撤销。", "Are you sure you want to delete this profile? This cannot be undone."),
+		ui.AlertButton{Label: a.Tr("取消", "Cancel")},
+		ui.AlertButton{Label: a.Tr("删除", "Delete"), Destructive: true, OnClick: a.Act(func() {
+			if err := a.PM.Delete(pst.DeleteTargetID); err != nil {
+				a.Notify(err.Error())
+				return
+			}
+			a.Profiles = a.PM.Profiles()
+			a.SettingsData = a.PM.Settings()
+			a.Notify(a.Tr("已删除配置", "Profile deleted"))
+		})},
+	)
 }

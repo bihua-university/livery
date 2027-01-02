@@ -24,12 +24,44 @@ const (
 	logsEmpty
 )
 
-// Logs renders the dense terminal-style core log viewer directly on the page canvas with
-// borderless toolbar actions and fixed-width level columns.
+// LogsState holds Logs-page-local UI state (level filter, search query, auto-scroll toggle).
+type LogsState struct {
+	LevelIdx   *ui.Signal[int] // 0=All, 1=Info, 2=Warn, 3=Error, 4=Debug
+	Search     *ui.Signal[string]
+	AutoScroll *ui.Signal[bool]
+}
+
+// NewLogsState constructs default UI state for the Logs page.
+func NewLogsState() *LogsState {
+	return &LogsState{
+		LevelIdx:   ui.NewSignal(0),
+		Search:     ui.NewSignal(""),
+		AutoScroll: ui.NewSignal(true),
+	}
+}
+
+type logsSyncKey struct {
+	rev    uint64
+	level  int
+	search string
+}
+
+// Logs renders the Logs page with fresh standalone page state.
 func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	LogsWith(a, nil, p, ts)
+}
+
+// LogsWith renders the dense terminal-style core log viewer directly on the page canvas with
+// borderless toolbar actions and fixed-width level columns.
+func LogsWith(a *app.App, lst *LogsState, p theme.Palette, ts theme.TypeScale) {
+	if lst == nil {
+		lst = NewLogsState()
+	}
 	// The page loads the entries it shows as the filter changes and new ones arrive.
-	ui.WatchFunc(a.Rev, func(_, _ uint64) {
-		if a.SyncLogsForView() {
+	ui.WatchFunc(func() logsSyncKey {
+		return logsSyncKey{rev: a.Rev(), level: lst.LevelIdx.Get(), search: lst.Search.Get()}
+	}, func(k, _ logsSyncKey) {
+		if a.SyncLogsForView(k.level, k.search) {
 			a.Touch()
 		}
 	}, nil)
@@ -50,21 +82,19 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		s.Hover(s.Background(canvasRowHover)),
 	)
 	dangerGhostIcon := s.Of(ghostIcon, s.Hover(s.Background(p.DestructiveSurface)))
-	autoScrollOn := live(a, func() bool { return a.LogAutoScroll })
+	autoScrollOn := lst.AutoScroll.Get
 
 	ui.Column().Style(pageStyle).Children(func() {
 		ui.Row().Style(toolbarStyle).Children(func() {
-			level, commitLevel := components.Field(a, &a.LogLevelIdx)
-			components.Segmented(p, ts, level, []string{
+			components.Segmented(p, ts, lst.LevelIdx, []string{
 				a.Tr("全部", "All"),
 				"Info",
 				"Warn",
 				"Error",
 				"Debug",
-			}).Key("log-lvl-seg").OnChange(commitLevel)
+			}).Key("log-lvl-seg")
 
-			search, commitSearch := components.Field(a, &a.LogSearch)
-			ui.SearchField(search).OnChange(commitSearch).
+			ui.SearchField(lst.Search).
 				Placeholder(a.Tr("过滤日志关键字...", "Filter logs...")).
 				Key("log-search").Style(s.Width(220))
 
@@ -77,7 +107,7 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			ui.ButtonBase().Style(
 				ghostBtn,
 				s.When(autoScrollOn, s.Background(canvasRowSelected)),
-			).OnClick(a.Act(func() { a.LogAutoScroll = !a.LogAutoScroll })).Children(func() {
+			).OnClick(func() { lst.AutoScroll.Set(!lst.AutoScroll.Peek()) }).Children(func() {
 				ui.Box().Style(
 					s.Width(6), s.Height(6),
 					s.NoShrink(true),
@@ -152,7 +182,7 @@ func Logs(a *app.App, p theme.Palette, ts theme.TypeScale) {
 				case logsEmpty:
 					components.EmptyState(p, ts, icons.Logs, a.Tr("暂无日志输出", "No log entries"), "", nil)
 				default:
-					logsList(a, p, ts)
+					logsList(a, lst, p, ts)
 				}
 			})
 		})
@@ -185,7 +215,7 @@ type logsAutoScrollState struct {
 	lastUnix int64
 }
 
-func logsList(a *app.App, p theme.Palette, ts theme.TypeScale) {
+func logsList(a *app.App, lst *LogsState, p theme.Palette, ts theme.TypeScale) {
 	rows := live(a, func() []logRow {
 		n := len(a.Logs)
 		out := make([]logRow, n)
@@ -245,7 +275,7 @@ func logsList(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		})
 	})
 	list.Style(s.Grow(1)).Key("logs-list")
-	if a.LogAutoScroll {
+	if lst.AutoScroll.Peek() {
 		list.ScrollToEnd()
 	}
 	ui.Watch(live(a, func() logsAutoScrollState {
@@ -253,7 +283,7 @@ func logsList(a *app.App, p theme.Palette, ts theme.TypeScale) {
 		if n := len(a.Logs); n > 0 {
 			last = a.Logs[n-1].Time.UnixNano()
 		}
-		return logsAutoScrollState{auto: a.LogAutoScroll, count: len(a.Logs), lastUnix: last}
+		return logsAutoScrollState{auto: lst.AutoScroll.Get(), count: len(a.Logs), lastUnix: last}
 	}), func(st, _ logsAutoScrollState) {
 		if st.auto {
 			list.ScrollToEnd()

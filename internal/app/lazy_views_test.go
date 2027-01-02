@@ -41,7 +41,7 @@ func TestRulesAndLogsStrictOnDemandLoading(t *testing.T) {
 	uiMu.Lock()
 	a.Page = PageOverview
 	a.SyncRulesForView()
-	a.SyncLogsForView()
+	a.SyncLogsForView(0, "")
 	rulesLoadingOnOverview := a.RulesLoading || a.IsRulesLoaded()
 	logsLoadingOnOverview := a.LogsLoading || a.IsLogsLoaded()
 	uiMu.Unlock()
@@ -88,7 +88,7 @@ func TestRulesAndLogsStrictOnDemandLoading(t *testing.T) {
 	// 4. Switching to PageLogs loads logs asynchronously from LogStore and releases them on leave.
 	uiMu.Lock()
 	a.Page = PageLogs
-	a.SyncLogsForView()
+	a.SyncLogsForView(0, "")
 	uiMu.Unlock()
 
 	deadline = time.Now().Add(3 * time.Second)

@@ -15,6 +15,20 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 )
 
+// connectionsState holds active/closed connection snapshots, pause state, rate tracking,
+// and the background-sorted view cache.
+type connectionsState struct {
+	Conns         []model.Connection
+	ClosedConns   []model.Connection
+	ConnPaused    bool
+	connRevision  uint64
+	connView      connectionView
+	seenConnByID  map[string]model.Connection
+	connActiveSet map[string]struct{}
+	connUsage     map[string]connUsage // what each connection had carried by connUsageAt
+	connUsageAt   time.Time
+}
+
 type connectionQuery struct {
 	tab      int
 	search   string
@@ -76,12 +90,12 @@ func (a *App) ReleaseConnectionView() {
 	a.connView = connectionView{}
 }
 
-func (a *App) ConnectionRows() []model.Connection {
+func (a *App) ConnectionRows(tab int, search string, sort ui.SortOrder) []model.Connection {
 	src := a.Conns
-	if a.ConnFilterTab == 1 {
+	if tab == 1 {
 		src = a.ClosedConns
 	}
-	q := connectionQuery{a.ConnFilterTab, strings.ToLower(strings.TrimSpace(a.ConnSearch)), a.ConnSort, a.connRevision}
+	q := connectionQuery{tab, strings.ToLower(strings.TrimSpace(search)), sort, a.connRevision}
 	if len(src) == 0 || (q.search == "" && q.sort.Column == "") {
 		a.ReleaseConnectionView()
 		return src
@@ -194,7 +208,7 @@ func ConnectionRuleTarget(m model.ConnectionMetadata) (kind, pattern string) {
 	return "", ""
 }
 
-func (a *App) AddCustomRule(rule model.CustomRule) {
+func (a *App) AddCustomRule(rule model.CustomRule, onSaved ...func()) {
 	rule.ID = "cr-" + rand.Text()
 	a.SavePreference(func(s *model.AppSettings) {
 		if rule.FromConnection {
@@ -208,7 +222,11 @@ func (a *App) AddCustomRule(rule model.CustomRule) {
 			s.CustomRules = append(s.CustomRules, rule)
 		}
 	}, func() {
-		a.ShowRuleModal = false
+		for _, fn := range onSaved {
+			if fn != nil {
+				fn()
+			}
+		}
 		a.ReloadRulesFromActiveProfile()
 		a.Notify(a.Tr("已添加规则：", "Added rule: ") + rule.Pattern + " → " + rule.Outbound)
 		a.ApplyProfileChanges()

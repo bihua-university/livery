@@ -22,6 +22,7 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 	"github.com/bihua-university/livery/internal/profile"
 	appui "github.com/bihua-university/livery/internal/ui"
+	"github.com/bihua-university/livery/internal/ui/pages"
 )
 
 func init() {
@@ -133,8 +134,9 @@ func main() {
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
 
+	shellState := pages.NewShellState(controller)
 	content := ui.View(func() {
-		appui.View(controller)
+		appui.ViewWith(controller, shellState)
 	})
 
 	var mainWin *mygo.Window
@@ -143,6 +145,7 @@ func main() {
 
 	showWindow := func() {
 		if mainWin == nil || mainWin.IsDestroyed() {
+			shellState.SyncBeforeShow(controller)
 			w := mygo.NewWindow(mygo.WindowOptions{
 				Title:             "Livery",
 				Width:             1120,

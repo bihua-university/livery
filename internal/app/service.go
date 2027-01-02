@@ -3,11 +3,20 @@ package app
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/bihua-university/livery/internal/core"
 	"github.com/bihua-university/livery/internal/model"
 )
+
+// serviceState holds elevated Core Service status and single-flight operation guards.
+type serviceState struct {
+	ServiceInfo              model.ServiceInfo
+	ServiceBusy              bool
+	serviceOpBusy            atomic.Bool
+	tunPendingServiceRestore atomic.Bool
+}
 
 const serviceOpTimeout = 45 * time.Second
 

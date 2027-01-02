@@ -34,9 +34,33 @@ const (
 	proxiesGroups
 )
 
-// Proxies renders the proxy toolbar and a single-column stack of collapsible proxy group
-// sections with cardless canvas rows and a quiet lifted surface for the active node.
+// ProxiesState holds Proxies-page-local UI state (search filter, sort mode, scroll position).
+type ProxiesState struct {
+	Search *ui.Signal[string]
+	Sort   *ui.Signal[int] // 0=Default, 1=Latency, 2=Name
+	Scroll *ui.ScrollState
+}
+
+// NewProxiesState constructs default UI state for the Proxies page.
+func NewProxiesState() *ProxiesState {
+	return &ProxiesState{
+		Search: ui.NewSignal(""),
+		Sort:   ui.NewSignal(0),
+		Scroll: ui.NewScrollState(),
+	}
+}
+
+// Proxies renders the Proxies page with fresh standalone page state.
 func Proxies(a *app.App, p theme.Palette, ts theme.TypeScale) {
+	ProxiesWith(a, nil, p, ts)
+}
+
+// ProxiesWith renders the proxy toolbar and a single-column stack of collapsible proxy group
+// sections with cardless canvas rows and a quiet lifted surface for the active node.
+func ProxiesWith(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.TypeScale) {
+	if pst == nil {
+		pst = NewProxiesState()
+	}
 	// The first group starts open while none is.
 	ui.Watch(live(a, func() string {
 		if len(a.ExpandedGroups) > 0 || a.CoreInfo.Status != model.CoreRunning {
@@ -58,7 +82,7 @@ func Proxies(a *app.App, p theme.Palette, ts theme.TypeScale) {
 	})
 
 	ui.Column().Style(pageStyle).Children(func() {
-		proxiesToolbar(a, p, ts)
+		proxiesToolbar(a, pst, p, ts)
 
 		ui.DynamicOn(live(a, func() proxiesShown {
 			switch {
@@ -79,13 +103,13 @@ func Proxies(a *app.App, p theme.Palette, ts theme.TypeScale) {
 					ui.Text(a.Tr("正在读取代理策略组...", "Loading proxy groups...")).Style(s.FontSize(ts.SM), s.TextColor(p.ForegroundSubtle))
 				})
 			default:
-				proxyGroups(a, p, ts)
+				proxyGroups(a, pst, p, ts)
 			}
 		})
 	})
 }
 
-func proxiesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale) {
+func proxiesToolbar(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.TypeScale) {
 	ui.Row().Style(toolbarStyle).Children(func() {
 		components.SegmentedValue(a, p, ts, live(a, func() model.ProxyMode { return a.SettingsData.ProxyMode }), []components.SegmentOption[model.ProxyMode]{
 			{Value: model.ModeRule, Label: a.Tr("规则模式", "Rule")},
@@ -93,14 +117,12 @@ func proxiesToolbar(a *app.App, p theme.Palette, ts theme.TypeScale) {
 			{Value: model.ModeDirect, Label: a.Tr("直连模式", "Direct")},
 		}, a.SetProxyMode).Key("px-mode-seg")
 
-		search, commitSearch := components.Field(a, &a.ProxySearch)
-		ui.SearchField(search).OnChange(commitSearch).
+		ui.SearchField(pst.Search).
 			Placeholder(a.Tr("搜索分组、节点或协议...", "Search groups or nodes...")).
 			Key("proxy-search").Style(s.Width(220), s.Height(30))
 
-		sort, commitSort := components.Field(a, &a.ProxySort)
-		components.Segmented(p, ts, sort, []string{a.Tr("默认", "Default"), a.Tr("延迟", "Latency"), a.Tr("名称", "Name")}).
-			Key("px-sort-seg").OnChange(commitSort)
+		components.Segmented(p, ts, pst.Sort, []string{a.Tr("默认", "Default"), a.Tr("延迟", "Latency"), a.Tr("名称", "Name")}).
+			Key("px-sort-seg")
 
 		hide := components.Mirror(a, func() bool { return a.SettingsData.HideTimedOutNodes })
 		ui.Checkbox(hide, a.Tr("隐藏超时节点", "Hide timed-out nodes")).Key("px-hide-timeouts").
@@ -157,16 +179,17 @@ type groupEntry struct {
 }
 
 // proxyQuery is the search the proxies page filters by, lowercased.
-func proxyQuery(a *app.App) string { return strings.ToLower(strings.TrimSpace(a.ProxySearch)) }
+func proxyQuery(pst *ProxiesState) string { return strings.ToLower(strings.TrimSpace(pst.Search.Get())) }
 
 // visibleGroups lists the groups the search leaves, in their order.
-func visibleGroups(a *app.App) []groupEntry {
-	q := proxyQuery(a)
+func visibleGroups(a *app.App, pst *ProxiesState) []groupEntry {
+	q := proxyQuery(pst)
+	sortMode := pst.Sort.Get()
 	groups := a.OrderedGroups()
 	visible := make([]groupEntry, 0, len(groups))
 	for _, g := range groups {
 		groupMatches := q != "" && strings.Contains(strings.ToLower(g.Name), q)
-		if q != "" && !groupMatches && len(filteredSortedNodes(a, g, q, groupMatches)) == 0 {
+		if q != "" && !groupMatches && len(filteredSortedNodes(a, g, q, sortMode, groupMatches)) == 0 {
 			continue
 		}
 		visible = append(visible, groupEntry{name: g.Name, groupMatches: groupMatches})
@@ -174,13 +197,13 @@ func visibleGroups(a *app.App) []groupEntry {
 	return visible
 }
 
-func proxyGroups(a *app.App, p theme.Palette, ts theme.TypeScale) {
-	visible := ui.NewMemoFunc(live(a, func() []groupEntry { return visibleGroups(a) }), slices.Equal)
+func proxyGroups(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.TypeScale) {
+	visible := ui.NewMemoFunc(live(a, func() []groupEntry { return visibleGroups(a, pst) }), slices.Equal)
 	st := newProxyStyles(p, ts)
-	section := func(e groupEntry) { proxyGroupSection(a, p, ts, st, e) }
+	section := func(e groupEntry) { proxyGroupSection(a, pst, p, ts, st, e) }
 	key := func(e groupEntry) string { return e.name }
 
-	ui.ScrollView().Key("proxy-groups-scroll").TrackScroll(a.ProxiesScrolled).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+	ui.ScrollView().Key("proxy-groups-scroll").TrackScroll(pst.Scroll).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
 			ui.Box().Style(s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				ui.Text(a.Tr("没有匹配的代理分组或节点", "No matching proxy groups or nodes")).
@@ -280,7 +303,7 @@ func newProxyStyles(p theme.Palette, ts theme.TypeScale) proxyStyles {
 	}
 }
 
-func proxyGroupSection(a *app.App, p theme.Palette, ts theme.TypeScale, st proxyStyles, e groupEntry) {
+func proxyGroupSection(a *app.App, pst *ProxiesState, p theme.Palette, ts theme.TypeScale, st proxyStyles, e groupEntry) {
 	gName := e.name
 	group := func() model.ProxyGroup {
 		for _, g := range a.Groups {
@@ -290,7 +313,7 @@ func proxyGroupSection(a *app.App, p theme.Palette, ts theme.TypeScale, st proxy
 		}
 		return model.ProxyGroup{Name: gName}
 	}
-	expanded := live(a, func() bool { return a.IsGroupExpanded(gName) || proxyQuery(a) != "" })
+	expanded := live(a, func() bool { return a.IsGroupExpanded(gName) || proxyQuery(pst) != "" })
 
 	ui.Column().Key("grp-card-" + gName).Style(s.Width(s.Fill)).Children(func() {
 		// Collapsible section heading on the page canvas; entire strip highlights on hover.
@@ -370,7 +393,7 @@ func proxyGroupSection(a *app.App, p theme.Palette, ts theme.TypeScale, st proxy
 				s.Gap(2),
 				groupPanelMotion,
 			).Children(func() {
-				tiles := live(a, func() []nodeTile { return groupTiles(a, group(), e.groupMatches) })
+				tiles := live(a, func() []nodeTile { return groupTiles(a, pst, group(), e.groupMatches) })
 				ui.Show(func() bool { return len(tiles()) == 0 }, func() {
 					ui.Box().Style(s.Padding(12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 						ui.Text(a.Tr("该分组下没有匹配的节点", "No matching nodes in this group")).
@@ -393,10 +416,10 @@ type nodeTile struct {
 	selectable bool
 }
 
-func groupTiles(a *app.App, g model.ProxyGroup, groupMatches bool) []nodeTile {
+func groupTiles(a *app.App, pst *ProxiesState, g model.ProxyGroup, groupMatches bool) []nodeTile {
 	isAutoGroup := strings.EqualFold(g.Type, "Fallback") || strings.EqualFold(g.Type, "URLTest")
 	selectable := strings.EqualFold(g.Type, "Selector") || isAutoGroup
-	names := filteredSortedNodes(a, g, proxyQuery(a), groupMatches)
+	names := filteredSortedNodes(a, g, proxyQuery(pst), pst.Sort.Get(), groupMatches)
 	out := make([]nodeTile, 0, len(names))
 	for _, name := range names {
 		node, ok := a.Nodes[name]
@@ -408,7 +431,7 @@ func groupTiles(a *app.App, g model.ProxyGroup, groupMatches bool) []nodeTile {
 	return out
 }
 
-func filteredSortedNodes(a *app.App, g model.ProxyGroup, q string, includeAllOnGroupMatch bool) []string {
+func filteredSortedNodes(a *app.App, g model.ProxyGroup, q string, sortMode int, includeAllOnGroupMatch bool) []string {
 	members := g.All
 	if a.SettingsData.HideTimedOutNodes {
 		members = slices.DeleteFunc(slices.Clone(members), func(name string) bool {
@@ -416,7 +439,7 @@ func filteredSortedNodes(a *app.App, g model.ProxyGroup, q string, includeAllOnG
 			return ok && !n.Testing && n.Delay == 0
 		})
 	}
-	if q == "" && a.ProxySort == 0 {
+	if q == "" && sortMode == 0 {
 		return members
 	}
 	out := make([]string, 0, len(g.All))
@@ -431,13 +454,13 @@ func filteredSortedNodes(a *app.App, g model.ProxyGroup, q string, includeAllOnG
 			out = append(out, name)
 		}
 		if len(out) == 0 && includeAllOnGroupMatch {
-			if a.ProxySort == 0 {
+			if sortMode == 0 {
 				return members
 			}
 			out = append(out, members...)
 		}
 	}
-	switch a.ProxySort {
+	switch sortMode {
 	case 1:
 		slices.SortStableFunc(out, func(x, y string) int {
 			di := a.Nodes[x].Delay

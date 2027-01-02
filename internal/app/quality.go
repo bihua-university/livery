@@ -8,6 +8,14 @@ import (
 	"github.com/bihua-university/livery/internal/model"
 )
 
+// qualityState holds egress quality modal visibility, latest report, and in-flight check state.
+type qualityState struct {
+	ShowQualityModal bool
+	QualityReport    diagnostics.Report
+	qualityChecker   *diagnostics.Checker
+	qualityCancel    context.CancelFunc
+}
+
 func (a *App) QualityChecking() bool { return a.qualityCancel != nil }
 
 func (a *App) resetQuality() {

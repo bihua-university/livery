@@ -1,8 +1,29 @@
 package app
 
 import (
+	"sync"
+	"sync/atomic"
+
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+// uiBridgeState holds the window handle, tray refresh callback, toast queue,
+// reactive revision signal, and main-thread dispatch queue for App.
+type uiBridgeState struct {
+	win              atomic.Pointer[mygo.Window]
+	onTrayRefresh    func()
+	PendingToasts    []string
+	Maximized        bool
+	WindowHidden     atomic.Bool
+	rev              *ui.Signal[uint64]
+	uiPost           atomic.Pointer[func(func())]
+	logWakePending   atomic.Bool
+	mainRunner       func(func())
+	mainQueueMu      sync.Mutex
+	mainQueue        []func()
+	mainQueueRunning bool
+}
 
 // The App keeps its state in plain fields, written on the main thread. MyGo views run once and
 // follow signals, so the App counts its changes in one signal, rev: a binding, memo or watch
