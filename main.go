@@ -23,6 +23,7 @@ import (
 	"github.com/bihua-university/livery/internal/profile"
 	appui "github.com/bihua-university/livery/internal/ui"
 	"github.com/bihua-university/livery/internal/ui/pages"
+	"github.com/bihua-university/livery/internal/uwploopback"
 )
 
 func init() {
@@ -34,6 +35,10 @@ func init() {
 }
 
 func main() {
+	if handled, code := uwploopback.HandleElevatedCLI(os.Args); handled {
+		os.Exit(code)
+	}
+
 	debug.SetGCPercent(25)
 
 	automationMode := strings.TrimSpace(os.Getenv("MYGO_AUTOMATION")) != ""

@@ -45,6 +45,10 @@ func (st *ShellState) SyncBeforeShow(a *app.App) {
 		return
 	}
 	st.Connections.ShowDetail.Set(false)
+	if st.Settings != nil && st.Settings.UWP != nil && !st.Settings.UWP.Saving.Peek() {
+		st.Settings.UWP.Open.Set(false)
+		st.Settings.UWP.Release()
+	}
 	st.Settings.SyncExternal(a)
 }
 

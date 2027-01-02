@@ -36,6 +36,7 @@ type SettingsState struct {
 	TUNInterface      *ui.Signal[string]
 	TUNMTU            *ui.Signal[string]
 	GeoDataDir        *ui.Signal[string]
+	UWP               *UWPLoopbackState
 
 	synced            settingsCommitted
 	applyingMixedPort bool
@@ -57,6 +58,7 @@ func NewSettingsState(a *app.App) *SettingsState {
 		TUNInterface:      ui.NewSignal(s.TUNInterfaceName),
 		TUNMTU:            ui.NewSignal(strconv.Itoa(s.TUNMTU)),
 		GeoDataDir:        ui.NewSignal(s.GeoDataDir),
+		UWP:               NewUWPLoopbackState(),
 		synced:            snapshotSettingsCommitted(a),
 	}
 }
@@ -184,6 +186,8 @@ func SettingsWith(a *app.App, sst *SettingsState, p theme.Palette, ts theme.Type
 			})
 		})
 	})
+
+	uwpLoopbackModal(a, sst.UWP, p, ts)
 }
 
 // fieldCaption is the look of the caption above a field in a settings grid.
@@ -783,6 +787,8 @@ func settingsNetworkSection(a *app.App, sst *SettingsState, p theme.Palette, ts 
 					})
 				},
 			)
+
+			settingsUWPLoopbackRow(a, sst.UWP, p, ts)
 
 			components.SettingDivider(p)
 
